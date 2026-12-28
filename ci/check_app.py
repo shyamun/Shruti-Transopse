@@ -122,6 +122,11 @@ def clearness(x, hz):
     return float(power[note].sum() / power[band].sum())
 
 
+def likeness(one, two):
+    """1 for the same picture, around 0 for two that have nothing to do with each other."""
+    return float(np.corrcoef(one.ravel(), two.ravel())[0, 1]) if one.std() and two.std() else 0.0
+
+
 def emulator():
     """The emulator's own remote control, built from the definition that ships with it."""
     from grpc_tools import protoc
@@ -260,7 +265,7 @@ class Caller:
         self.reset()
 
     def reset(self):
-        self.messages, self.heard, self.frames, self.jobs, self.film = [], {}, {}, [], None
+        self.messages, self.heard, self.seen, self.jobs, self.film = [], {}, {}, [], None
         self.singing = False
         self.room = rtc.Room()
         self.room.on("data_received", self._message)
@@ -318,8 +323,10 @@ class Caller:
             self.heard[who] = np.concatenate([self.heard.get(who, frame[:0])[-4 * RATE :], frame])
 
     async def _watch(self, track, who):
-        async for _ in rtc.VideoStream(track):
-            self.frames[who] = self.frames.get(who, 0) + 1
+        async for event in rtc.VideoStream(track, format=rtc.VideoBufferType.RGB24):
+            frame = event.frame
+            picture = Image.frombytes("RGB", (frame.width, frame.height), bytes(frame.data)).convert("L").resize((64, 36))
+            self.seen.setdefault(who, []).append(np.asarray(picture, dtype=np.float64))
 
     def _message(self, packet):
         if packet.topic != "shruti":
@@ -440,9 +447,9 @@ async def student_class(teacher):
     await teacher.show(ORANGE)
     await asyncio.sleep(5)
     await run(photo, "6-camera")
-    check("teacher sees the student", teacher.frames.get(teacher.app(), 0) > 10, f"{teacher.frames.get(teacher.app(), 0)} pictures")
-    seen = Image.open(OUT / "6-camera.png").convert("RGB")
-    colour = seen.getpixel((seen.width // 3, seen.height // 2))
+    check("teacher sees the student", len(teacher.seen.get(teacher.app(), [])) > 10, f"{len(teacher.seen.get(teacher.app(), []))} pictures")
+    screen = Image.open(OUT / "6-camera.png").convert("RGB")
+    colour = screen.getpixel((screen.width // 3, screen.height // 2))
     check("student sees the teacher", max(abs(a - b) for a, b in zip(colour, ORANGE)) < 40, colour)
 
 
@@ -452,7 +459,10 @@ async def eavesdropper(teacher):
     await spy.join()
     check("warns that someone without the link is there", await run(find, "Someone is connected without the class link.*", 40))
     await run(photo, "7-eavesdropper")
-    check("the eavesdropper sees no pictures", sum(spy.frames.values()) == 0, spy.frames)
+    # A decoder will draw something from almost any scrambled data, so look at what it drew.
+    real = teacher.seen[teacher.app()][-1]
+    alike = [max(likeness(got, real), likeness(got, real[:, ::-1])) for got in spy.seen.get(teacher.app(), [])]
+    check("the eavesdropper can't make out the pictures", max(alike, default=0) < 0.6, f"{len(alike)} pictures, likeness {[round(a, 2) for a in alike[:5]]}")
 
     # The test machine can't keep the sound steady while it also draws and films.
     await run(tap, "Camera off")
@@ -606,32 +616,49 @@ async def set_up_teacher(student):
 
 
 async def both_apps():
-    """A class between two copies of the app. Android gives the microphone to the one on screen."""
+    """A class between two copies of the app, first with the student singing, then with the teacher.
+
+    Android gives the microphone to whichever copy was in the call first, so they take turns at that.
+    """
     print(await run(adb, "install", "-r", "-g", "app/build/outputs/apk/checkTeacher/app-checkTeacher.apk"))
     await open_app(TEACHER_APP)
     await run(type_into, "Your name", "Lakshmi")
     await set_up_teacher("Ananya")
     link = (await run(saved_students, TEACHER_APP))[0]
-    await run(tap, "Start class")
-    await run(find, "Waiting for your student", 40)
-    await open_link(link["code"], link["key"])
-    await run(tap, "Join class")
-    check("two real apps meet", await run(find, r"\d\d:\d\d", 40))
-    await run(photo, "18-both-student")
+
+    async def teacher_joins():
+        await open_app(TEACHER_APP)
+        await run(tap, "Start class")
+
+    async def student_joins():
+        await open_link(link["code"], link["key"])
+        await run(tap, "Join class")
+
+    await student_joins()
+    await run(find, "Waiting for your teacher", 40)
+    await teacher_joins()
+    check("two real apps meet", await run(find, "They sing in G. You hear them in C.", 40))
+    await run(photo, "18-both-teacher")
     with Microphone(G3):
         await asyncio.sleep(2)
         got = pitch(await run(hear_speaker))
         check("the teacher's app plays the student's G as C", near(got, C3), f"wanted {C3} Hz, heard {got and round(got, 1)}")
-    await open_app(TEACHER_APP)
-    check("and shows where they sing", await run(find, "They sing in G. You hear them in C."))
-    await run(photo, "19-both-teacher")
+    await run(tap, "Leave")
+    await open_app()
+    check("the student sees the teacher leave", await run(find, "Waiting for your teacher", 20))
+    for app in (APP, TEACHER_APP):
+        await run(shell, f"am force-stop {app}")  # so that Android forgets who had the microphone
+    await asyncio.sleep(3)
+
+    await teacher_joins()
+    await run(find, "Waiting for your student", 40)
+    await student_joins()
+    check("they meet in the other order too", await run(find, r"\d\d:\d\d", 40))
+    await run(photo, "19-both-student")
     with Microphone(C3):
         await asyncio.sleep(2)
         got = pitch(await run(hear_speaker))
         check("the student's app plays the teacher's C as G", near(got, G3), f"wanted {G3} Hz, heard {got and round(got, 1)}")
-    await run(tap, "Leave")
-    await open_app()
-    check("the student sees the teacher leave", await run(find, "Waiting for your teacher", 20))
     await run(tap, "Leave")
     await run(shell, f"am force-stop {TEACHER_APP}")
 
