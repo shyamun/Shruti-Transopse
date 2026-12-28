@@ -52,6 +52,13 @@ android {
             manifestPlaceholders["cleartext"] = "true"
             ndk { abiFilters += "x86_64" }
         }
+        // The same again under another name, so that both ends of a class fit on one emulator.
+        create("checkTeacher") {
+            initWith(getByName("check"))
+            matchingFallbacks += "release"
+            applicationIdSuffix = ".teacher"
+            ndk { abiFilters += "x86_64" }
+        }
     }
 
     compileOptions {

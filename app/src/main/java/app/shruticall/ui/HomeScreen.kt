@@ -40,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.shruticall.BuildConfig
 import app.shruticall.audio.VoiceTest
+import app.shruticall.call.UnknownServerException
+import app.shruticall.call.entryPass
 import app.shruticall.data.ClassLink
 import app.shruticall.data.Profile
 import app.shruticall.data.Role
@@ -48,6 +50,7 @@ import app.shruticall.data.Student
 import app.shruticall.data.signed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.IOException
 
 @Composable
 fun HomeScreen(
@@ -122,7 +125,7 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
     val context = LocalContext.current
 
     if (editingServer) {
-        ServerSetup(server, onSave = {
+        ServerSetup(server, onDone = {
             store.server = it
             server = it
             editingServer = false
@@ -229,24 +232,52 @@ private fun Confirm(title: String, text: String, action: String, onConfirm: () -
 }
 
 @Composable
-private fun ServerSetup(current: String, onSave: (String) -> Unit) {
+private fun ServerSetup(current: String, onDone: (serverId: String) -> Unit) {
+    val scope = rememberCoroutineScope()
     var id by rememberSaveable { mutableStateOf(current) }
+    var checking by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
     Panel {
         PanelTitle("Connect your class server")
-        Note("One-time setup. In LiveKit Cloud, open your project's Settings, turn on Development token server and copy its ID.")
+        Note("In LiveKit Cloud, open your project's Settings and turn on Development token server. The ID to copy is just below that switch.")
+        if (current.isNotEmpty()) Note("If you change it, share your class links again. The old ones will stop working.")
         OutlinedTextField(
             value = id,
-            onValueChange = { id = it.trim() },
+            onValueChange = {
+                id = it.trim()
+                problem = null
+            },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Token server ID") },
+            isError = problem != null,
+            supportingText = problem?.let { { Text(it) } },
             singleLine = true,
         )
         Button(
-            onClick = { onSave(id) },
-            enabled = ClassLink.isServerId(id),
+            onClick = {
+                checking = true
+                scope.launch {
+                    problem = problemWith(id)
+                    checking = false
+                    if (problem == null) onDone(id)
+                }
+            },
+            enabled = ClassLink.isServerId(id) && !checking,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) { Text("Save") }
+        ) { Text(if (checking) "Checking" else "Save") }
+        if (current.isNotEmpty()) TextButton(onClick = { onDone(current) }) { Text("Cancel") }
     }
+}
+
+/** Tries the ID out now, because a wrong one would otherwise show up only when a class starts. */
+private suspend fun problemWith(serverId: String): String? = try {
+    entryPass(serverId, room = "setup-check", identity = "setup-check")
+    null
+} catch (e: UnknownServerException) {
+    "LiveKit doesn't know this ID. Check that the switch is on, and copy the ID just below it, not the project ID or API key."
+} catch (e: IOException) {
+    "Couldn't reach LiveKit. Check your internet and try again."
 }
 
 @Composable

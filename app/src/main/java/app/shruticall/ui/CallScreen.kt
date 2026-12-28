@@ -65,7 +65,7 @@ fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
             Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Title(state, Modifier.weight(1f))
                 state.localVideo?.let {
                     VideoView(it, mirror = true, modifier = Modifier.size(96.dp, 128.dp).clip(RoundedCornerShape(12.dp)))

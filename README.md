@@ -45,6 +45,7 @@ the teacher's Sa, so the teacher's phone has nothing to do.
 | `audio/VoiceShifter.java` | The pitch shifter. Finds each vocal cycle and lays the cycles closer together or further apart. |
 | `audio/ShiftProcessor.kt` | Plugs the shifter into LiveKit, which hands over 10 ms of sound at a time. |
 | `call/CallManager.kt` | The call: joining, who is there, microphone, camera and how much to shift. |
+| `call/EntryPass.kt` | Asks LiveKit to let this phone into a class. |
 | `call/CallService.kt` | Keeps the call alive in the background, with a notification to control it. |
 | `widget/ShiftWidget.kt` | The home screen switch. |
 | `data/Shruti.kt` | Where each Sa sits, and the gap between two of them. |

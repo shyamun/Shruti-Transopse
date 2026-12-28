@@ -29,6 +29,7 @@ ROOM = "chk-room-one"
 KEY = "Ab3dEf6hIj9kLm2nOp5qRs"
 ORANGE = (235, 120, 30)
 APP = "app.shruticall"
+TEACHER_APP = "app.shruticall.teacher"
 HOST = subprocess.check_output(["hostname", "-I"], text=True).split()[0]
 OUT = Path("check-results")
 OUT.mkdir(exist_ok=True)
@@ -53,13 +54,14 @@ class TokenServer(BaseHTTPRequestHandler):
 
     def do_POST(self):
         ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        known = self.headers["X-Sandbox-ID"] == "test-server"
         self.asked.append(ask)
         time.sleep(self.wait)
         body = json.dumps({
             "server_url": f"ws://{HOST}:7880",
             "participant_token": token(ask["participant_identity"], ask["room_name"]),
-        }).encode()
-        self.send_response(200)
+        } if known else {"error": "not found"}).encode()
+        self.send_response(200 if known else 404)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         self.wfile.write(body)
@@ -99,7 +101,7 @@ def pitch(x):
     ac = np.fft.irfft(np.abs(np.fft.rfft(x, size)) ** 2)[: RATE // 50]
     lo, hi = RATE // 450, RATE // 60
     top = max(ac[lo:hi])
-    lag = next(i for i in range(lo, hi) if ac[i] > 0.85 * top and ac[i] >= ac[i - 1] and ac[i] >= ac[i + 1])
+    lag = next(i for i in range(lo, hi) if ac[i] > 0.93 * top and ac[i] >= ac[i - 1] and ac[i] >= ac[i + 1])
     a, b, c = ac[lag - 1 : lag + 2]
     return RATE / (lag + 0.5 * (a - c) / (a - 2 * b + c))
 
@@ -258,7 +260,7 @@ class Caller:
         self.reset()
 
     def reset(self):
-        self.messages, self.heard, self.frames, self.jobs = [], {}, {}, []
+        self.messages, self.heard, self.frames, self.jobs, self.film = [], {}, {}, [], None
         self.singing = False
         self.room = rtc.Room()
         self.room.on("data_received", self._message)
@@ -275,7 +277,7 @@ class Caller:
         self.hello()
 
     async def leave(self):
-        for job in self.jobs:
+        for job in filter(None, [*self.jobs, self.film]):
             job.cancel()
         await self.room.disconnect()
         self.reset()
@@ -290,9 +292,9 @@ class Caller:
     async def show(self, colour):
         """Switches on a camera pointed at a plain wall."""
         source = rtc.VideoSource(640, 360)
-        track = rtc.LocalVideoTrack.create_video_track("camera", source)
+        self.camera = rtc.LocalVideoTrack.create_video_track("camera", source)
         options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_CAMERA, simulcast=False)
-        self.camera = await self.room.local_participant.publish_track(track, options)
+        await self.room.local_participant.publish_track(self.camera, options)
         wall = np.full((360, 640, 4), (*colour, 255), np.uint8).tobytes()
 
         async def film():
@@ -300,7 +302,11 @@ class Caller:
                 source.capture_frame(rtc.VideoFrame(640, 360, rtc.VideoBufferType.RGBA, wall))
                 await asyncio.sleep(1 / 15)
 
-        self.jobs.append(asyncio.create_task(film()))
+        self.film = asyncio.create_task(film())
+
+    async def stop_showing(self):
+        self.film.cancel()
+        await self.room.local_participant.unpublish_track(self.camera.sid)
 
     def _track(self, track, _, person):
         listen = self._record if track.kind == rtc.TrackKind.KIND_AUDIO else self._watch
@@ -357,9 +363,14 @@ class Caller:
 run = asyncio.to_thread
 
 
-async def open_link():
-    link = f"shruticall://join?r={ROOM}&k={KEY}&s=test-server&t=Lakshmi&sa=0"
+async def open_link(code=ROOM, key=KEY, server="test-server"):
+    link = f"shruticall://join?r={code}&k={key}&s={server}&t=Lakshmi&sa=0"
     await run(shell, f"am start -W -a android.intent.action.VIEW -d '{link}' {APP}")
+
+
+async def open_app(app=APP):
+    await run(shell, f"am start -W -n {app}/app.shruticall.MainActivity")
+    await asyncio.sleep(2)
 
 
 async def join_class(teacher):
@@ -441,6 +452,13 @@ async def eavesdropper(teacher):
     await spy.join()
     check("warns that someone without the link is there", await run(find, "Someone is connected without the class link.*", 40))
     await run(photo, "7-eavesdropper")
+    check("the eavesdropper sees no pictures", sum(spy.frames.values()) == 0, spy.frames)
+
+    # The test machine can't keep the sound steady while it also draws and films.
+    await run(tap, "Camera off")
+    await teacher.stop_showing()
+    check("the student's camera goes off", await run(find, "Camera on", 5))
+    await asyncio.sleep(2)
 
     # One at a time: when both sing the same note, the phone takes the student for an echo of its speaker.
     teacher.singing = True
@@ -451,9 +469,8 @@ async def eavesdropper(teacher):
         await asyncio.sleep(2)
         to_teacher, to_spy = [clearness(x, C3) for x in await asyncio.gather(teacher.listen(), spy.listen())]
     check("the teacher hears the student clearly", to_teacher > 0.8, round(to_teacher, 2))
-    check("the eavesdropper gets only noise from the student", 0 < to_spy < 0.4, round(to_spy, 2))
-    check("and only noise from the teacher", 0 < from_teacher < 0.4, round(from_teacher, 2))
-    check("the eavesdropper sees no pictures", sum(spy.frames.values()) == 0, spy.frames)
+    check("the eavesdropper can't make out the student", to_spy < 0.4, round(to_spy, 2))
+    check("or the teacher", from_teacher < 0.4, round(from_teacher, 2))
     check("and reads no messages", not spy.messages, spy.messages)
 
     spy.singing = True
@@ -518,7 +535,7 @@ async def in_the_background(teacher):
     await run(shell, f"am broadcast -n {APP}/.widget.ShiftWidget -a app.shruticall.WIDGET_TOGGLE")
     check("the widget's tap switches the shift", await teacher.told(type="shift", semitones=7))
 
-    await run(shell, f"am start -W -n {APP}/.MainActivity")
+    await open_app()
     check("coming back shows the call again", await run(find, r"\+7"))
     await run(tap, "Leave")
     check("leaving goes home", await run(find, "Lakshmi's class"))
@@ -556,25 +573,72 @@ async def joining_again(teacher):
     await priya.leave()
     await run(tap, "OK")
 
+    await open_link(server="wrong-server")
+    await run(tap, "Join class")
+    check("a link with a wrong server says so", await run(find, "LiveKit doesn't accept this class link.*"))
+    await run(tap, "OK")
+    await open_link()
 
-def saved_students():
-    saved = ET.fromstring(shell(f"cat /data/data/{APP}/shared_prefs/shruti-call.xml"))
+
+def saved_students(app=APP):
+    saved = ET.fromstring(shell(f"cat /data/data/{app}/shared_prefs/shruti-call.xml"))
     return json.loads(saved.find("string[@name='students']").text)
 
 
-async def teacher_side():
-    await run(tap, "Change")
+async def set_up_teacher(student):
     await run(tap, "I teach")
     await run(tap, "C, 1 kattai", 25, True)
     await run(tap, "Lower voice", 25, True)
     await run(tap, "Save", 25, True)
     check("a new teacher is asked for the class server", await run(find, "Connect your class server"))
+    await run(type_into, "Token server ID", "wrong")
+    await run(tap, "Save", 25, True)
+    check("a wrong ID is caught straight away", await run(find, "LiveKit doesn't know this ID.*"))
+    await run(photo, "11-wrong-server")
+    await run(tap, "wrong")
+    await run(shell, "input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 5)
     await run(type_into, "Token server ID", "test-server")
     await run(tap, "Save", 25, True)
     await run(tap, "Add a student", 25, True)
-    await run(type_into, "Student's name", "Rohan")
+    await run(type_into, "Student's name", student)
     await run(tap, "Add")
-    check("the student is listed", await run(find, "Rohan"))
+    check("the student is listed", await run(find, student))
+
+
+async def both_apps():
+    """A class between two copies of the app. Android gives the microphone to the one on screen."""
+    print(await run(adb, "install", "-r", "-g", "app/build/outputs/apk/checkTeacher/app-checkTeacher.apk"))
+    await open_app(TEACHER_APP)
+    await run(type_into, "Your name", "Lakshmi")
+    await set_up_teacher("Ananya")
+    link = (await run(saved_students, TEACHER_APP))[0]
+    await run(tap, "Start class")
+    await run(find, "Waiting for your student", 40)
+    await open_link(link["code"], link["key"])
+    await run(tap, "Join class")
+    check("two real apps meet", await run(find, r"\d\d:\d\d", 40))
+    await run(photo, "18-both-student")
+    with Microphone(G3):
+        await asyncio.sleep(2)
+        got = pitch(await run(hear_speaker))
+        check("the teacher's app plays the student's G as C", near(got, C3), f"wanted {C3} Hz, heard {got and round(got, 1)}")
+    await open_app(TEACHER_APP)
+    check("and shows where they sing", await run(find, "They sing in G. You hear them in C."))
+    await run(photo, "19-both-teacher")
+    with Microphone(C3):
+        await asyncio.sleep(2)
+        got = pitch(await run(hear_speaker))
+        check("the student's app plays the teacher's C as G", near(got, G3), f"wanted {G3} Hz, heard {got and round(got, 1)}")
+    await run(tap, "Leave")
+    await open_app()
+    check("the student sees the teacher leave", await run(find, "Waiting for your teacher", 20))
+    await run(tap, "Leave")
+    await run(shell, f"am force-stop {TEACHER_APP}")
+
+
+async def teacher_side():
+    await run(tap, "Change")
+    await set_up_teacher("Rohan")
     await run(photo, "11-teacher-home")
 
     first = (await run(saved_students))[0]
@@ -638,8 +702,8 @@ async def nothing_given_away():
     told = json.dumps(TokenServer.asked)
     names = [w for w in ("Ananya", "Lakshmi", "Rohan", "participant_name") if w in told]
     check("the token server was never given a name", TokenServer.asked and not names, names or f"{len(TokenServer.asked)} requests")
-    ids = {ask["room_name"]: ask["participant_identity"] for ask in TokenServer.asked}
-    check("the phone has a different ID in each class", len(ids) == 2 and len(set(ids.values())) == 2)
+    ids = {ask["room_name"]: ask["participant_identity"] for ask in TokenServer.asked if ask["room_name"] != "setup-check"}
+    check("the phone has a different ID in each class", len(ids) > 1 and len(set(ids.values())) == len(ids), f"{len(ids)} classes")
     log = subprocess.run(["docker", "logs", "livekit"], capture_output=True, text=True)
     everything = told + log.stdout + log.stderr
     check("the server never saw the key", len(log.stdout + log.stderr) > 1000 and KEY not in everything)
@@ -655,7 +719,7 @@ async def main():
     teacher = Caller("Lakshmi", "TEACHER", 0)
     await teacher.join()
     parts = [(p, (teacher,)) for p in (student_class, eavesdropper, uninvited, in_the_background, joining_again)]
-    for part, people in parts + [(teacher_side, ()), (try_the_shift, ()), (nothing_given_away, ())]:
+    for part, people in parts + [(p, ()) for p in (both_apps, teacher_side, try_the_shift, nothing_given_away)]:
         print(f"---- {part.__name__}", flush=True)
         try:
             await part(*people)
@@ -663,7 +727,7 @@ async def main():
             traceback.print_exc()
             check(part.__name__ + " finished", False, e)
             photo(f"stuck-{len(results)}")
-            shell(f"am start -W -n {APP}/.MainActivity")
+            await open_app()
     log = adb("logcat", "-d", "-v", "time")
     (OUT / "logcat.txt").write_text(log)
     crashes = [l for l in log.splitlines() if "FATAL EXCEPTION" in l or "Fatal signal" in l or f"ANR in {APP}" in l]

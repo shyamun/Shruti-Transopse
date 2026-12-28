@@ -9,7 +9,6 @@ import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
-import app.shruticall.BuildConfig
 import app.shruticall.audio.Earphones
 import app.shruticall.audio.ShiftProcessor
 import app.shruticall.data.ClassLink
@@ -42,9 +41,6 @@ import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
-import io.livekit.android.token.DevelopmentTokenServerOptions
-import io.livekit.android.token.TokenRequestOptions
-import io.livekit.android.token.TokenSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +57,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import livekit.LivekitModels
 import org.json.JSONObject
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -185,28 +182,25 @@ object CallManager {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Could not join", e)
-                end(
-                    if (role == Role.TEACHER) {
-                        "Couldn't start the class. Check your internet, then the class server ID."
-                    } else {
-                        "Couldn't join the class. Check your internet, or ask your teacher for a new link."
-                    },
-                )
+                end(whyNot(e, role))
             }
         }
     }
 
+    private fun whyNot(problem: Exception, role: Role): String = when (problem) {
+        is UnknownServerException -> if (role == Role.TEACHER) {
+            "LiveKit doesn't know your token server ID. Tap Change class server and paste it again."
+        } else {
+            "LiveKit doesn't accept this class link. Ask your teacher to check their class server and send the link again."
+        }
+        is IOException -> "Couldn't reach LiveKit. Check your internet and try again."
+        else -> "LiveKit answered, but the call didn't connect. Try again, or try another network. (${problem.message})"
+    }
+
     private suspend fun connect(context: Context, link: ClassLink, me: Profile, earphones: Earphones) = coroutineScope {
-        val address = DevelopmentTokenServerOptions(baseUrl = BuildConfig.TOKEN_SERVER.ifEmpty { null })
-        val pass = TokenSource.fromDevelopmentTokenServer(link.server, address)
-            .fetch(
-                TokenRequestOptions(
-                    roomName = link.code,
-                    // No name, and a different ID in every class.
-                    participantIdentity = UUID.nameUUIDFromBytes("${me.id} ${link.code}".toByteArray()).toString(),
-                ),
-            )
-            .getOrThrow()
+        // LiveKit gets no name, and a different ID in every class.
+        val identity = UUID.nameUUIDFromBytes("${me.id} ${link.code}".toByteArray()).toString()
+        val pass = entryPass(link.server, link.code, identity)
         val newRoom = createRoom(context, earphones, shifts = current.value.role == Role.STUDENT)
         // Without the 0, every scrap of sound from someone who has no key would be tried against 16 more keys.
         newRoom.e2eeOptions = E2EEOptions(BaseKeyProvider(ratchetWindowSize = 0).apply { setSharedKey(link.key) })
