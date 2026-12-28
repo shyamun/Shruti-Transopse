@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   check:
@@ -53,3 +53,8 @@ jobs:
         with:
           name: check-results
           path: check-results
+      - name: Put the pictures where they can be looked at
+        if: always()
+        run: |
+          cd check-results && git init -q && git add . && git -c user.name=check -c user.email=check@localhost commit -qm results
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:check-results
