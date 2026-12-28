@@ -44,6 +44,7 @@ import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -169,6 +170,9 @@ object CallManager {
 
     /** The teacher on a student's phone, the student on a teacher's. */
     private var other: Participant.Identity? = null
+
+    /** Done once this phone's microphone is published. Until then nothing else may be sent. See [connect]. */
+    private var sending = CompletableDeferred<Unit>()
     private var callJob: Job? = null
     private var helloJob: Job? = null
     private var aloneJob: Job? = null
@@ -196,6 +200,7 @@ object CallManager {
         me = profile
         this.student = student
         classCode = link.code
+        sending = CompletableDeferred()
         current.value = State(
             phase = Phase.CONNECTING,
             role = role,
@@ -246,7 +251,12 @@ object CallManager {
         // set up to unlock it, and a decoder fed scrambled data stays blank. With two, LiveKit waits for the phone.
         newRoom.connect(pass.serverUrl, pass.participantToken, ConnectOptions(singlePeerConnection = false))
         check(newRoom.e2eeManager?.enabled == true) { "The call is not encrypted" }
+        // LiveKit has to agree each new thing to send with its server. If a second request comes while the first
+        // is on its way out, it drops the first and waits for ever for the answer, and nobody hears this phone.
+        // So one at a time: a hello, which opens the connection, then the microphone, then everything else.
+        newRoom.publish(hello(me, isReply = false)).getOrThrow()
         newRoom.localParticipant.startMicrophone()
+        sending.complete(Unit)
         onPeopleChanged()
         greet()
     }
@@ -321,6 +331,7 @@ object CallManager {
         people.clear()
         other = null
         callJob?.cancel()
+        sending.cancel()
         helloJob?.cancel()
         aloneJob?.cancel()
         aloneJob = null
@@ -399,16 +410,15 @@ object CallManager {
     private fun allKnown(): Boolean = room?.remoteParticipants.orEmpty().keys.all(people::containsKey)
 
     private fun sayHello(isReply: Boolean) {
-        val profile = me ?: return
-        send(
-            JSONObject()
-                .put("type", "hello")
-                .put("name", profile.name)
-                .put("role", current.value.role.name)
-                .put("sa", profile.sa.code)
-                .put("reply", isReply),
-        )
+        send(hello(me ?: return, isReply))
     }
+
+    private fun hello(profile: Profile, isReply: Boolean): JSONObject = JSONObject()
+        .put("type", "hello")
+        .put("name", profile.name)
+        .put("role", current.value.role.name)
+        .put("sa", profile.sa.code)
+        .put("reply", isReply)
 
     /** Works out who is who. A class is for one teacher and one student, so anyone else is a visitor. */
     private fun onPeopleChanged() {
@@ -541,15 +551,20 @@ object CallManager {
         }
     }
 
-    @OptIn(Beta::class)
     private fun send(message: JSONObject) {
         val live = room ?: return
-        val encryption = live.e2eeManager ?: return
-        encryption.dataChannelEncryptionEnabled = true // LiveKit leaves messages readable otherwise.
+        val ready = sending
         scope.launch {
-            live.localParticipant.publishData(message.toString().toByteArray(Charsets.UTF_8), topic = TOPIC)
-                .onFailure { Log.w(TAG, "Message not sent", it) }
+            ready.await()
+            live.publish(message).onFailure { Log.w(TAG, "Message not sent", it) }
         }
+    }
+
+    @OptIn(Beta::class)
+    private suspend fun Room.publish(message: JSONObject): Result<Unit> {
+        val encryption = e2eeManager ?: return Result.failure(IllegalStateException("The call is not encrypted"))
+        encryption.dataChannelEncryptionEnabled = true // LiveKit leaves messages readable otherwise.
+        return localParticipant.publishData(message.toString().toByteArray(Charsets.UTF_8), topic = TOPIC)
     }
 
     // ---- the shift ----
@@ -603,8 +618,10 @@ object CallManager {
 
     private fun setCamera(on: Boolean) {
         val live = room ?: return
+        val ready = sending
         current.update { it.copy(cameraOn = on, localVideo = null) }
         scope.launch {
+            ready.await()
             // One change at a time, so that switching off is never overtaken by a slow switch on.
             val worked = cameraChange.withLock {
                 runCatching {
