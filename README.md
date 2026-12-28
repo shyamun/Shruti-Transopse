@@ -62,7 +62,8 @@ voice) and `note` (what the teacher wrote about the class). Messages that are no
 class key are ignored.
 
 Each phone writes a class into its own history while both people are in it. A class that drops and
-comes back within 15 minutes stays one class.
+comes back within 15 minutes stays one class. Lists round the length to half hours, and the details of
+a class give it to the second.
 
 The shift is one fixed ratio. Nothing is snapped to a note, so gamakas survive and wrong notes stay
 wrong. It adds about 28 ms.

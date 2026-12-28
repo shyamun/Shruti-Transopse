@@ -5,7 +5,8 @@ import app.shruticall.data.ClassTimes
 import app.shruticall.data.Role
 import app.shruticall.data.Shruti
 import app.shruticall.data.Student
-import app.shruticall.data.lengthText
+import app.shruticall.data.exactText
+import app.shruticall.data.roundedText
 import app.shruticall.data.totalText
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -24,19 +25,28 @@ class ClassRecordTest {
     }
 
     @Test
-    fun `lengths read naturally`() {
-        assertEquals("under a minute", lengthText(59_999))
-        assertEquals("1 min", lengthText(60_000))
-        assertEquals("59 min", lengthText(59 * 60_000L + 59_999))
-        assertEquals("1 h", lengthText(3_600_000))
-        assertEquals("1 h 5 min", lengthText(65 * 60_000L))
+    fun `lists round to half hours`() {
+        val minutes = mapOf(
+            0 to "Under 15 min", 14 to "Under 15 min", 15 to "30 min", 30 to "30 min", 44 to "30 min",
+            45 to "1 hr", 56 to "1 hr", 74 to "1 hr", 75 to "1 hr 30 min", 90 to "1 hr 30 min", 118 to "2 hr",
+        )
+        minutes.forEach { (length, text) -> assertEquals("$length min", text, roundedText(length * 60_000L)) }
     }
 
     @Test
-    fun `totals add up the real time, not the rounded lengths`() {
-        val half = record(1, 12, 17, 0, 1).let { it.copy(endedAt = it.startedAt + 90_000) }
-        assertEquals("2 classes, 3 min", totalText(listOf(half, half)))
-        assertEquals("1 class, 1 min", totalText(listOf(half)))
+    fun `details are exact`() {
+        assertEquals("0 sec", exactText(0))
+        assertEquals("48 sec", exactText(48_900))
+        assertEquals("55 min 48 sec", exactText((55 * 60 + 48) * 1000L))
+        assertEquals("1 hr", exactText(3_600_000))
+        assertEquals("1 hr 2 min 5 sec", exactText(3_725_000))
+    }
+
+    @Test
+    fun `totals add up what the list shows`() {
+        assertEquals("3 classes, 2 hr", totalText(listOf(record(1, 12, 17, 0, 56), record(2, 12, 17, 0, 31), record(3, 12, 17, 0, 25))))
+        assertEquals("2 classes, 1 hr", totalText(listOf(record(1, 12, 17, 0, 56), record(2, 12, 17, 0, 3))))
+        assertEquals("1 class", totalText(listOf(record(1, 12, 17, 0, 3))))
     }
 
     @Test
@@ -62,23 +72,23 @@ class ClassRecordTest {
 
     @Test
     fun `a month reads well as a message`() {
-        val classes = listOf(record(8, 12, 17, 2, 56), record(1, 12, 16, 58, 65))
+        val classes = listOf(record(8, 12, 17, 2, 56), record(1, 12, 16, 58, 32))
         assertEquals(
             """
             Rohan's music classes, December 2026
-            Tue 1 Dec, 4:58 PM to 6:03 PM (1 h 5 min)
-            Tue 8 Dec, 5:02 PM to 5:58 PM (56 min)
-            Total: 2 classes, 2 h 1 min
+            Tue 1 Dec, 4:58 PM, 30 min
+            Tue 8 Dec, 5:02 PM, 1 hr
+            Total: 2 classes, 1 hr 30 min
             """.trimIndent(),
             times.message("Rohan's music classes", YearMonth.of(2026, 12), classes, withNames = false),
         )
-        assertTrue("Tue 1 Dec, Rohan, 4:58 PM" in times.message("All my classes", YearMonth.of(2026, 12), classes, withNames = true))
+        assertTrue("Tue 1 Dec, 4:58 PM, Rohan, 30 min" in times.message("All", YearMonth.of(2026, 12), classes, withNames = true))
     }
 
     @Test
-    fun `one class carries its note`() {
+    fun `one class carries its note and exact times`() {
         assertEquals(
-            "Music class with Rohan, Tue 8 Dec\n17:02 to 17:58 (56 min)\n\nSarali 1 to 5, second speed",
+            "Music class with Rohan, Tuesday 8 December 2026\n17:02 to 17:58, 56 min\n\nSarali 1 to 5, second speed",
             ClassTimes(india, clock24 = true).message(record(8, 12, 17, 2, 56, note = "Sarali 1 to 5, second speed")),
         )
     }

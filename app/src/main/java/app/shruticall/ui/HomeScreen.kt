@@ -42,14 +42,11 @@ import app.shruticall.audio.VoiceTest
 import app.shruticall.call.UnknownServerException
 import app.shruticall.call.entryPass
 import app.shruticall.data.ClassLink
-import app.shruticall.data.ClassRecord
 import app.shruticall.data.Profile
 import app.shruticall.data.Role
 import app.shruticall.data.Store
 import app.shruticall.data.Student
-import app.shruticall.data.lengthText
 import app.shruticall.data.signed
-import app.shruticall.data.totalText
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.io.IOException
@@ -59,13 +56,11 @@ fun HomeScreen(
     store: Store,
     profile: Profile,
     lastClass: ClassLink?,
-    classes: List<ClassRecord>,
     message: String?,
     onDismissMessage: () -> Unit,
     onEditProfile: () -> Unit,
     onLinkPasted: (ClassLink) -> Unit,
     onJoin: (ClassLink, Role, Student?) -> Unit,
-    onHistory: (of: Student?) -> Unit,
     withMicrophone: (action: () -> Unit) -> Unit,
 ) {
     Column(
@@ -85,9 +80,9 @@ fun HomeScreen(
             }
         }
         if (profile.role == Role.TEACHER) {
-            TeacherHome(store, profile, classes, onJoin, onHistory)
+            TeacherHome(store, profile, onJoin)
         } else {
-            StudentHome(lastClass, classes, onLinkPasted, onJoin, onHistory)
+            StudentHome(lastClass, onLinkPasted, onJoin)
         }
         TryTheShift(withMicrophone)
         Note("Use wired earphones for class. Bluetooth makes singing sound like a phone call.")
@@ -106,7 +101,7 @@ private fun Header(profile: Profile, onEdit: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "Sa on ${profile.sa.name} (${profile.sa.kattai} kattai)",
+                "${if (profile.role == Role.TEACHER) "Teacher" else "Student"}, Sa on ${profile.sa.name} (${profile.sa.kattai} kattai)",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -118,13 +113,7 @@ private fun Header(profile: Profile, onEdit: () -> Unit) {
 // ---- teacher ----
 
 @Composable
-private fun TeacherHome(
-    store: Store,
-    profile: Profile,
-    classes: List<ClassRecord>,
-    onJoin: (ClassLink, Role, Student?) -> Unit,
-    onHistory: (of: Student?) -> Unit,
-) {
+private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role, Student?) -> Unit) {
     var server by remember { mutableStateOf(store.server) }
     var editingServer by remember { mutableStateOf(store.server.isEmpty()) }
     var students by remember { mutableStateOf(store.students) }
@@ -132,7 +121,6 @@ private fun TeacherHome(
     var menuFor by remember { mutableStateOf<Student?>(null) }
     var renewing by remember { mutableStateOf<Student?>(null) }
     var removing by remember { mutableStateOf<Student?>(null) }
-    val times = rememberClassTimes()
     val context = LocalContext.current
 
     if (editingServer) {
@@ -170,10 +158,6 @@ private fun TeacherHome(
                     Box {
                         TextButton(onClick = { menuFor = student }) { Text("More") }
                         DropdownMenu(expanded = menuFor == student, onDismissRequest = { menuFor = null }) {
-                            DropdownMenuItem(text = { Text("Class history") }, onClick = {
-                                menuFor = null
-                                onHistory(student)
-                            })
                             DropdownMenuItem(text = { Text("Make a new link") }, onClick = {
                                 menuFor = null
                                 renewing = student
@@ -184,9 +168,6 @@ private fun TeacherHome(
                             })
                         }
                     }
-                }
-                classes.firstOrNull { it.key == student.id }?.let { last ->
-                    Note("Last class ${times.day(last)}, ${lengthText(last.length)}")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onJoin(linkFor(student), Role.TEACHER, student) }, modifier = Modifier.weight(1f)) {
@@ -200,16 +181,6 @@ private fun TeacherHome(
         }
         OutlinedButton(onClick = { adding = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text("Add a student")
-        }
-    }
-    if (classes.isNotEmpty()) {
-        Panel {
-            PanelTitle("Class history")
-            val (month, latest) = times.byMonth(classes).first()
-            Note("${times.name(month)}: ${totalText(latest)}")
-            OutlinedButton(onClick = { onHistory(null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("See all classes")
-            }
         }
     }
     TextButton(onClick = { editingServer = true }) { Text("Change class server") }
@@ -235,7 +206,7 @@ private fun TeacherHome(
     removing?.let { student ->
         Confirm(
             title = "Remove ${student.name}?",
-            text = "Their class link stops working. Their past classes stay under See all classes.",
+            text = "Their class link stops working. Their past classes stay in the Classes tab.",
             action = "Remove",
             onConfirm = { save(students - student) },
             onClose = { removing = null },
@@ -319,16 +290,9 @@ private fun share(context: Context, link: ClassLink) {
 // ---- student ----
 
 @Composable
-private fun StudentHome(
-    lastClass: ClassLink?,
-    classes: List<ClassRecord>,
-    onLinkPasted: (ClassLink) -> Unit,
-    onJoin: (ClassLink, Role, Student?) -> Unit,
-    onHistory: (of: Student?) -> Unit,
-) {
+private fun StudentHome(lastClass: ClassLink?, onLinkPasted: (ClassLink) -> Unit, onJoin: (ClassLink, Role, Student?) -> Unit) {
     var pasted by rememberSaveable { mutableStateOf("") }
     val found = remember(pasted) { ClassLink.parse(pasted) }
-    val times = rememberClassTimes()
     if (lastClass != null) {
         Panel {
             PanelTitle("${lastClass.teacher}'s class")
@@ -337,16 +301,6 @@ private fun StudentHome(
                 onClick = { onJoin(lastClass, Role.STUDENT, null) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) { Text("Join class") }
-        }
-    }
-    classes.firstOrNull()?.let { last ->
-        Panel {
-            PanelTitle("Your last class")
-            Note("${times.day(last)} with ${last.name}, ${times.span(last)}")
-            if (last.note.isNotEmpty()) Text(last.note)
-            OutlinedButton(onClick = { onHistory(null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text("See all classes")
-            }
         }
     }
     Panel {

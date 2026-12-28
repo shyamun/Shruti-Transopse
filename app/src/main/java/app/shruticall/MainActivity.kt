@@ -8,15 +8,28 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -25,6 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shruticall.call.CallManager
@@ -35,7 +49,7 @@ import app.shruticall.data.Profile
 import app.shruticall.data.Role
 import app.shruticall.data.Store
 import app.shruticall.ui.CallScreen
-import app.shruticall.ui.HistoryScreen
+import app.shruticall.ui.ClassesScreen
 import app.shruticall.ui.HomeScreen
 import app.shruticall.ui.ProfileScreen
 import app.shruticall.ui.ShrutiTheme
@@ -47,6 +61,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var store: Store
     private var lastClass by mutableStateOf<ClassLink?>(null)
+    private var linksOpened by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,7 +72,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             ShrutiTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    App(store, lastClass, ::keepLink)
+                    App(store, lastClass, linksOpened, ::keepLink)
                 }
             }
         }
@@ -83,6 +98,7 @@ class MainActivity : ComponentActivity() {
         val link = intent?.dataString?.let(ClassLink::parse) ?: return
         // A teacher checking their own link should not turn into their own student.
         if (store.students.none { it.code == link.code }) keepLink(link)
+        linksOpened++
     }
 
     private fun keepLink(link: ClassLink) {
@@ -91,22 +107,23 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class Tab(val label: String, @DrawableRes val icon: Int) {
+    HOME("Home", R.drawable.ic_home),
+    CLASSES("Classes", R.drawable.ic_event_note),
+}
+
 @Composable
-private fun App(store: Store, lastClass: ClassLink?, onLink: (ClassLink) -> Unit) {
+private fun App(store: Store, lastClass: ClassLink?, linksOpened: Int, onLink: (ClassLink) -> Unit) {
     val call by CallManager.state.collectAsStateWithLifecycle()
     var profile by remember { mutableStateOf(store.profile) }
     var editing by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     val withPermissions = rememberPermissionAsker()
     val context = LocalContext.current
     val known = profile
 
-    val history = remember { History.of(context) }
-    val changes by history.changes.collectAsStateWithLifecycle()
-    val records by produceState(emptyList<ClassRecord>(), changes) { value = withContext(Dispatchers.IO) { history.all() } }
-    // Whose past classes are open: a student's ID, or "" for everyone's.
-    var historyOf by rememberSaveable { mutableStateOf<String?>(null) }
-    val classes = records.filter { it.role == known?.role }
-    val scope = rememberCoroutineScope()
+    // A tapped class link is there to be joined, so show the button for it.
+    LaunchedEffect(linksOpened) { if (linksOpened > 0) tab = Tab.HOME }
 
     when {
         call.phase != CallManager.Phase.IDLE -> CallScreen(
@@ -120,34 +137,61 @@ private fun App(store: Store, lastClass: ClassLink?, onLink: (ClassLink) -> Unit
             profile = store.profile
             editing = false
         }
-        historyOf != null -> HistoryScreen(
-            student = store.students.find { it.id == historyOf },
-            role = known.role,
-            classes = classes.filter { historyOf == "" || it.key == historyOf },
-            onNote = { record, note -> scope.launch(Dispatchers.IO) { history.setNote(record.id, note) } },
-            onDelete = { record -> scope.launch(Dispatchers.IO) { history.delete(record.id) } },
-            onBack = { historyOf = null },
-        )
-        else -> HomeScreen(
-            store = store,
-            profile = known,
-            lastClass = lastClass,
-            classes = classes,
-            message = call.message,
-            onDismissMessage = CallManager::clearMessage,
-            onEditProfile = { editing = true },
-            onLinkPasted = onLink,
-            onJoin = { link, role, student ->
-                withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) {
-                    CallManager.join(context, link, role, student)
+        else -> Column {
+            Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars)) {
+                when (tab) {
+                    Tab.HOME -> HomeScreen(
+                        store = store,
+                        profile = known,
+                        lastClass = lastClass,
+                        message = call.message,
+                        onDismissMessage = CallManager::clearMessage,
+                        onEditProfile = { editing = true },
+                        onLinkPasted = onLink,
+                        onJoin = { link, role, student ->
+                            withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) {
+                                CallManager.join(context, link, role, student)
+                            }
+                        },
+                        withMicrophone = { action ->
+                            withPermissions(listOf(Manifest.permission.RECORD_AUDIO), Manifest.permission.RECORD_AUDIO, action)
+                        },
+                    )
+                    Tab.CLASSES -> Classes(store, known.role, onHome = { tab = Tab.HOME })
                 }
-            },
-            onHistory = { historyOf = it?.id.orEmpty() },
-            withMicrophone = { action ->
-                withPermissions(listOf(Manifest.permission.RECORD_AUDIO), Manifest.permission.RECORD_AUDIO, action)
-            },
-        )
+            }
+            NavigationBar {
+                Tab.entries.forEach {
+                    NavigationBarItem(
+                        selected = tab == it,
+                        onClick = { tab = it },
+                        icon = { Icon(painterResource(it.icon), contentDescription = null) },
+                        label = { Text(it.label) },
+                    )
+                }
+            }
+        }
     }
+}
+
+/** The Classes tab, fed from this phone's history. */
+@Composable
+private fun Classes(store: Store, role: Role, onHome: () -> Unit) {
+    val history = History.of(LocalContext.current)
+    val changes by history.changes.collectAsStateWithLifecycle()
+    val classes by produceState<List<ClassRecord>?>(null, changes) {
+        value = withContext(Dispatchers.IO) { history.all() }.filter { it.role == role }
+    }
+    val scope = rememberCoroutineScope()
+    BackHandler(onBack = onHome)
+    val loaded = classes ?: return
+    ClassesScreen(
+        role = role,
+        students = remember { store.students },
+        classes = loaded,
+        onNote = { record, note -> scope.launch(Dispatchers.IO) { history.setNote(record.id, note) } },
+        onDelete = { record -> scope.launch(Dispatchers.IO) { history.delete(record.id) } },
+    )
 }
 
 /** The microphone is essential. The others make the notification and Bluetooth earphones work. */

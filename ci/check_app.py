@@ -28,6 +28,7 @@ C3, G3, A3 = 130.81, 196.0, 220.0
 ROOM = "chk-room-one"
 KEY = "Ab3dEf6hIj9kLm2nOp5qRs"
 ORANGE = (235, 120, 30)
+CLOCK = r"\d+:\d\d [AP]M"
 APP = "app.shruticall"
 TEACHER_APP = "app.shruticall.teacher"
 HOST = subprocess.check_output(["hostname", "-I"], text=True).split()[0]
@@ -217,10 +218,14 @@ def nodes():
 def find(pattern, seconds=25, scroll=False):
     end = time.time() + seconds
     while time.time() < end:
-        for text, x, y, n in nodes():
+        seen = nodes()
+        for text, x, y, n in seen:
             if re.fullmatch(pattern, text, re.S):
                 return text, x, y, n
-        if scroll:
+        wait = [(x, y) for text, x, y, _ in seen if text == "Wait"]
+        if wait and any("isn't responding" in text for text, *_ in seen):
+            shell(f"input tap {wait[0][0]} {wait[0][1]}")
+        elif scroll:
             shell("input swipe 540 1700 540 1000 300")
         time.sleep(0.5)
     return None
@@ -233,6 +238,14 @@ def tap(pattern, seconds=25, scroll=False):
     shell(f"input tap {hit[1]} {hit[2]}")
     time.sleep(0.8)
     return hit
+
+
+def tap_lowest_but(n, pattern):
+    """For a word that is on screen more than once, such as Classes in the title, the toggle and the tab."""
+    hits = sorted((y, x) for text, x, y, _ in nodes() if re.fullmatch(pattern, text))
+    y, x = hits[-1 - n]
+    shell(f"input tap {x} {y}")
+    time.sleep(0.8)
 
 
 def tap_switch():
@@ -549,8 +562,16 @@ async def in_the_background(teacher):
     check("coming back shows the call again", await run(find, r"\+7"))
     await run(tap, "Leave")
     check("leaving goes home", await run(find, "Lakshmi's class"))
-    check("and the class is in the history", await run(find, r"\w+ \d+ \w+ with Lakshmi, .* to .* \(\d+ min\)", 10))
-    await run(photo, "9-student-home-after")
+    await run(tap, "Classes")
+    check("a student's Classes tab lists the class", await run(find, CLOCK + ", Lakshmi", 10) and await run(find, "Under 15 min", 5))
+    await run(photo, "9-student-classes")
+    check("with nothing else to choose", not await run(find, "Students|Share", 1))
+    await run(tap, CLOCK + ", Lakshmi")
+    check("tapping it gives the exact length", await run(find, r"\d+ min( \d+ sec)?", 10) and await run(find, "Teacher's Sa", 5))
+    await run(photo, "9-student-class")
+    check("but a student can't change it", not await run(find, "Add a note|Delete this class", 1))
+    await run(shell, "input keyevent KEYCODE_BACK")
+    await run(tap, "Home")
     await asyncio.sleep(3)
     check("the teacher sees the student leave", not teacher.app())
     check("nothing keeps running", "CallService" not in await run(shell, f"dumpsys activity services {APP}"))
@@ -687,15 +708,11 @@ async def both_apps():
     await run(tap, "Leave", 40)
     teacher = await run(past_classes, TEACHER_APP)
     check("a short break doesn't split the class in two", len(teacher) == 1 and teacher[0]["ended"] - teacher[0]["started"] > 60_000, teacher)
-    await run(tap, "See all classes", 25, True)
-    check("the teacher's history shows it", await run(find, r"1 class, \d+ min") and await run(find, "Sarali 1 to 5", 5))
-    await run(photo, "19-teacher-history")
-    await run(tap, "Share month")
-    check("a month can be shared", await run(find, r"All my classes, \w+ 20\d\d.*Ananya.*Total: 1 class, \d+ min.*", 15))
-    await run(photo, "19-share-month")
-    await run(shell, "input keyevent KEYCODE_BACK")
-    await run(shell, "input keyevent KEYCODE_BACK")
-    check("back returns to the students", await run(find, "Your students", 10))
+    await run(tap, "Classes")
+    await run(tap, "Ananya")
+    await run(tap, CLOCK)
+    check("the teacher's copy has the note too", await run(find, "Sarali 1 to 5", 10))
+    await run(photo, "19-teacher-class")
     await run(shell, f"am force-stop {TEACHER_APP}")
     await open_app()
 
@@ -744,8 +761,59 @@ async def teacher_side():
     second = (await run(saved_students))[0]
     fresh = second["name"] == "Rohan" and second["code"] != first["code"] and second["key"] != first["key"]
     check("a new link changes both the room and the key", fresh)
-    check("and keeps the student's history", await run(find, r"Last class \w+ \d+ \w+, .*", 10))
-    await run(photo, "17-teacher-home-after")
+    await run(tap, "Classes")
+    check("and keeps the student's past classes", await run(find, r"1 class\. Last on .*", 10))
+
+
+async def a_busy_teacher():
+    """Looks through two months of made-up classes, the way a teacher with several students would."""
+    await run(shell, f"am force-stop {APP}")
+    rohan = (await run(saved_students))[0]["id"]
+    now = int(await run(shell, "date +%s000"))
+    made_up = [
+        (rohan, "Rohan", 7, ((1, 56, "Mayamalavagowla: sarali 1 to 5 in two speeds. Hold the top Sa for four counts."), (4, 62, ""), (8, 31, ""), (33, 58, ""))),
+        ("gone-1", "Meera", 14, ((2, 80, "Vathapi pallavi"), (9, 47, ""), (36, 55, ""))),
+        ("gone-2", "Arjun", 9, ((3, 28, ""), (10, 9, ""))),
+    ]
+    rows = [
+        f"('{key}','TEACHER','{name}',{now - days * 86400000 - minutes * 60000 - 12000},{now - days * 86400000},0,{sa},'{note}')"
+        for key, name, sa, past in made_up for days, minutes, note in past
+    ]
+    sql = "INSERT INTO classes (person, role, name, started, ended, my_sa, other_sa, note) VALUES " + ",".join(rows)
+    print(await run(shell, f'sqlite3 /data/data/{APP}/databases/history.db "{sql}"'))
+    await open_app()
+    await run(tap, "Classes")
+    check("lists students, also ones who were removed", await run(find, "Rohan", 10) and await run(find, "Meera", 5) and await run(find, "Arjun", 5))
+    await run(photo, "20-by-student")
+    await run(tap, "Meera")
+    seen = [t for t, *_ in await run(nodes)]
+    check("a student's classes are rounded to half hours", "1 hr 30 min" in seen and seen.count("1 hr") == 2, seen)
+    await run(photo, "21-one-student")
+    await run(tap, "Share")
+    check("a month can be shared", await run(find, r"Meera's music classes, \w+ 20\d\d.*Total: \d class.*", 15))
+    await run(shell, "input keyevent KEYCODE_BACK")
+    await run(tap, "Back")
+    await run(tap_lowest_but, 1, "Classes")
+    await asyncio.sleep(1)
+    seen = [t for t, *_ in await run(nodes)]
+    order = [t.split(", ")[1] for t in seen if re.fullmatch(CLOCK + r", \w+", t)]
+    check("the other side lists every class, newest first", order[:5] == ["Rohan", "Rohan", "Meera", "Arjun", "Rohan"], order)
+    await run(photo, "22-by-date")
+    await run(tap, CLOCK + ", Meera")
+    check("details are exact", await run(find, "1 hr 20 min 12 sec", 10) and await run(find, "Vathapi pallavi", 5))
+    await run(photo, "23-details")
+    await run(tap, "Change note")
+    await run(tap, "Vathapi pallavi")
+    await run(shell, "input keyevent KEYCODE_MOVE_END; input text '%sin%stwo%sspeeds'; input keyevent 111")
+    await run(tap, "Save")
+    check("a note can be changed later", await run(find, "Vathapi pallavi in two speeds", 10))
+    await run(tap, "Delete this class")
+    await run(tap, "Delete")
+    await asyncio.sleep(1)
+    left = [t for t, *_ in await run(nodes)]
+    check("a class can be deleted", sum(bool(re.fullmatch(CLOCK + ", Meera", t)) for t in left) == order.count("Meera") - 1, left)
+    await run(shell, "input keyevent KEYCODE_BACK")
+    check("back returns to the Home tab", await run(find, "Your students", 10))
 
 
 async def try_the_shift():
@@ -780,12 +848,13 @@ async def main():
     threading.Thread(target=ThreadingHTTPServer(("0.0.0.0", 8080), TokenServer).serve_forever, daemon=True).start()
     print(adb("install", "-r", "-g", "app/build/outputs/apk/check/app-check.apk"))
     adb("logcat", "-c")
+    shell("settings put global hide_error_dialogs 1")  # a slow launcher must not cover the app
     global pb, phone
     pb, phone = emulator()
     teacher = Caller("Lakshmi", "TEACHER", 0)
     await teacher.join()
     parts = [(p, (teacher,)) for p in (student_class, eavesdropper, uninvited, in_the_background, joining_again)]
-    for part, people in parts + [(p, ()) for p in (both_apps, teacher_side, try_the_shift, nothing_given_away)]:
+    for part, people in parts + [(p, ()) for p in (both_apps, teacher_side, a_busy_teacher, try_the_shift, nothing_given_away)]:
         print(f"---- {part.__name__}", flush=True)
         try:
             await part(*people)
@@ -793,6 +862,7 @@ async def main():
             traceback.print_exc()
             check(part.__name__ + " finished", False, e)
             photo(f"stuck-{len(results)}")
+            shell("cmd statusbar collapse")
             await open_app()
     log = adb("logcat", "-d", "-v", "time")
     (OUT / "logcat.txt").write_text(log)
