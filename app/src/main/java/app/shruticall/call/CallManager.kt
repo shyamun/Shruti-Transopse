@@ -333,7 +333,9 @@ object CallManager {
 
     private fun onEvent(event: RoomEvent) {
         when (event) {
-            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected, is RoomEvent.Reconnected -> {
+            is RoomEvent.Connected, is RoomEvent.Reconnected,
+            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected,
+            -> {
                 onPeopleChanged()
                 greet()
             }
@@ -412,7 +414,11 @@ object CallManager {
         val visitor = here.firstOrNull { it.identity != other }?.let { people[it.identity] }
         current.update {
             it.copy(
-                phase = if (person == null) Phase.WAITING else Phase.IN_CLASS,
+                phase = when {
+                    person != null -> Phase.IN_CLASS
+                    live.state == Room.State.CONNECTED -> Phase.WAITING
+                    else -> it.phase // LiveKit has let this phone in, but no sound can get through yet.
+                },
                 otherName = person?.name ?: it.otherName,
                 otherSa = person?.sa ?: if (role == Role.STUDENT) it.otherSa else null,
                 startedAt = if (person == null) 0 else if (it.startedAt == 0L) SystemClock.elapsedRealtime() else it.startedAt,

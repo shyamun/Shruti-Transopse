@@ -655,18 +655,26 @@ async def both_apps():
     await set_up_teacher("Ananya")
     link = (await run(saved_students, TEACHER_APP))[0]
 
-    async def teacher_joins():
-        await open_app(TEACHER_APP)
-        await run(tap, "Start class")
+    async def join(opening, button, until):
+        """The emulator's network sometimes needs another go."""
+        for attempt in range(1, 4):
+            await opening
+            await run(tap, button)
+            if await run(find, until, 25):
+                return attempt
+            await run(photo, f"no-connection-{button}-{attempt}")
+            await run(tap, "Leave", 3)
+            opening = asyncio.sleep(3)
 
-    async def student_joins():
-        await open_link(link["code"], link["key"])
-        await run(tap, "Join class")
+    def teacher_joins(until):
+        return join(open_app(TEACHER_APP), "Start class", until)
 
-    await student_joins()
-    await run(find, "Waiting for your teacher", 40)
-    await teacher_joins()
-    check("two real apps meet", await run(find, "They sing in G. You hear them in C.", 40))
+    def student_joins(until):
+        return join(open_link(link["code"], link["key"]), "Join class", until)
+
+    await student_joins("Waiting for your teacher")
+    attempt = await teacher_joins("They sing in G. You hear them in C.")
+    check("two real apps meet", attempt, f"attempt {attempt}")
     await run(photo, "18-both-teacher")
     with Microphone(G3):
         await asyncio.sleep(2)
@@ -688,10 +696,9 @@ async def both_apps():
         await run(shell, f"am force-stop {app}")  # so that Android forgets who had the microphone
     await asyncio.sleep(3)
 
-    await teacher_joins()
-    await run(find, "Waiting for your student", 40)
-    await student_joins()
-    check("they meet in the other order too", await run(find, r"\d\d:\d\d", 40))
+    await teacher_joins("Waiting for your student")
+    attempt = await student_joins(r"\d\d:\d\d")
+    check("they meet in the other order too", attempt, f"attempt {attempt}")
     await run(photo, "19-both-student")
     with Microphone(C3):
         await asyncio.sleep(2)
