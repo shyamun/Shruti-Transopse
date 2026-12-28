@@ -70,6 +70,7 @@ class CallService : Service() {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
+            .setColor(getColor(R.color.brand))
             .setContentTitle(state.otherName?.let { "Class with $it" } ?: "Music class")
             .setContentText(
                 when (state.phase) {

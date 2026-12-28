@@ -4,32 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#6A2A3B">
+<meta name="theme-color" content="#0B57D0">
 <title>Music class · Shruti Call</title>
 <meta property="og:title" content="Your music class is ready">
 <meta property="og:description" content="Open it in Shruti Call. You'll hear your teacher in your own shruti.">
 <style>
-  :root { --rosewood: #6A2A3B; --ink: #221B25; --quiet: #5B5161; --page: #F5F3F7; --card: #fff; --line: #DDD6E1; --brass: #E0B566; }
-  @media (prefers-color-scheme: dark) { :root { --ink: #EFE9F2; --quiet: #C6BBCC; --page: #17121B; --card: #221B27; --line: #43394A; } }
+  /* Google Sans Flex, under the Open Font License in sans-font-licence.txt. */
+  @font-face { font-family: Sans; src: url(sans.woff2) format('woff2'); font-weight: 100 1000; font-display: swap; }
+  :root { --blue: #0B57D0; --on-blue: #fff; --ink: #1F1F1F; --quiet: #444746; --page: #fff; --card: #F0F4F9; --line: #747775; }
+  @media (prefers-color-scheme: dark) { :root { --blue: #A8C7FA; --on-blue: #062E6F; --ink: #E3E3E3; --quiet: #C4C7C5; --page: #131314; --card: #1E1F20; --line: #8E918F; } }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100svh; background: var(--page); color: var(--ink); font: 17px/1.5 system-ui, sans-serif; }
-  header { height: 38svh; min-height: 190px; background: var(--rosewood); display: flex; justify-content: center; align-items: flex-end; gap: 10px; overflow: hidden; }
-  /* Three harmonium keys, the middle one raised, as on the app icon. */
-  header i { width: 58px; height: 150px; border-radius: 0 0 12px 12px; background: #F6EFF1; margin-bottom: 26px; }
-  header i:nth-child(2) { background: var(--brass); margin-bottom: 58px; }
-  main { max-width: 30rem; margin: 0 auto; padding: 28px 20px 40px; }
-  h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 8px; text-wrap: balance; overflow-wrap: anywhere; }
-  p { margin: 0 0 20px; color: var(--quiet); }
-  a.button { display: block; text-align: center; text-decoration: none; padding: 15px 20px; border-radius: 28px; font-weight: 600; margin-bottom: 12px; }
-  a.main { background: var(--rosewood); color: #fff; }
-  a.other { border: 1px solid var(--line); background: var(--card); color: var(--ink); }
-  a:focus-visible { outline: 3px solid var(--brass); outline-offset: 3px; }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 20px; background: var(--page); color: var(--ink); font: 17px/1.5 Sans, system-ui, sans-serif; }
+  main { width: 100%; max-width: 26rem; background: var(--card); border-radius: 28px; padding: 36px 24px 24px; text-align: center; }
+  svg { width: 88px; height: 88px; border-radius: 24px; background: #0B57D0; }
+  h1 { font-size: 1.6rem; font-weight: 500; line-height: 1.25; margin: 20px 0 8px; text-wrap: balance; overflow-wrap: anywhere; }
+  p { margin: 0 0 24px; color: var(--quiet); }
+  #how { font-size: .9rem; margin: 4px 0 0; }
+  a.button { display: block; text-decoration: none; padding: 15px 20px; border-radius: 28px; font-weight: 500; margin-bottom: 12px; }
+  a.main { background: var(--blue); color: var(--on-blue); }
+  a.other { border: 1px solid var(--line); color: var(--blue); }
+  a:focus-visible { outline: 3px solid #FBBC04; outline-offset: 3px; }
   [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<header aria-hidden="true"><i></i><i></i><i></i></header>
 <main>
+  <!-- The app icon: three harmonium keys, the middle one raised. -->
+  <svg viewBox="20 20 68 68" aria-hidden="true"><path fill="#fff" d="M32 42h12v30a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4zM64 42h12v30a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z"/><path fill="#FBBC04" d="M48 32h12v30a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z"/></svg>
   <h1 id="title">Your music class</h1>
   <p id="text">Open it in the Shruti Call app. You'll hear your teacher in your own shruti.</p>
   <a id="open" class="button main" href="#" hidden>Open class</a>

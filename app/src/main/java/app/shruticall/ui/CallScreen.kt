@@ -4,29 +4,39 @@ import android.app.Activity
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,72 +52,83 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import app.shruticall.R
 import app.shruticall.audio.Earphones
 import app.shruticall.call.CallManager
 import app.shruticall.data.Role
-import app.shruticall.data.Shruti
 import app.shruticall.data.signed
 import kotlinx.coroutines.delay
+import androidx.compose.ui.semantics.Role as SemanticsRole
 
+/** The other person fills the screen. Below them sit the shift, which is what the app is for, and the usual call buttons. */
 @Composable
 fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
     KeepScreenOnWithLightIcons()
-    Box(Modifier.fillMaxSize().background(Stage.Background)) {
-        state.remoteVideo?.let { VideoView(it, mirror = false, modifier = Modifier.fillMaxSize()) }
-        Column(
-            Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Title(state, Modifier.weight(1f))
-                state.localVideo?.let {
-                    VideoView(it, mirror = true, modifier = Modifier.size(96.dp, 128.dp).clip(RoundedCornerShape(12.dp)))
+    ShrutiTheme(dark = true) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            BoxWithConstraints(Modifier.safeDrawingPadding().padding(horizontal = 12.dp)) {
+                if (maxWidth > maxHeight) {
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Picture(state, Modifier.weight(1f).fillMaxHeight().padding(vertical = 12.dp))
+                        Column(Modifier.width(360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            TopLine(state)
+                            Cards(state, Modifier.weight(1f))
+                            Controls(state, onToggleCamera)
+                        }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        TopLine(state)
+                        Picture(state, Modifier.weight(1f).fillMaxWidth())
+                        Cards(state, Modifier.heightIn(max = this@BoxWithConstraints.maxHeight / 2))
+                        Controls(state, onToggleCamera)
+                    }
                 }
             }
-            // This part scrolls when space is short, so that Mute and Leave are always in reach.
-            Column(
-                Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                VisitorWarning(state)
-                EchoWarning(state)
-                ShiftPanel(state)
-            }
-            Spacer(Modifier.height(24.dp))
-            Controls(state, onToggleCamera)
         }
     }
 }
 
+// ---- who and how long ----
+
 @Composable
-private fun Title(state: CallManager.State, modifier: Modifier) {
-    Column(modifier.overVideo(state).padding(4.dp)) {
-        Text(
-            state.otherName ?: "Your class",
-            color = Stage.Text,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val status = when (state.phase) {
-            CallManager.Phase.CONNECTING -> "Connecting"
-            CallManager.Phase.WAITING -> if (state.role == Role.TEACHER) "Waiting for your student" else "Waiting for your teacher"
-            CallManager.Phase.RECONNECTING -> "Reconnecting"
-            else -> classTime(state.startedAt)
+private fun TopLine(state: CallManager.State) {
+    var explaining by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(state.otherName ?: "Your class", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Note(
+                when (state.phase) {
+                    CallManager.Phase.CONNECTING -> "Connecting"
+                    CallManager.Phase.WAITING -> if (state.role == Role.TEACHER) "Waiting for your student" else "Waiting for your teacher"
+                    CallManager.Phase.RECONNECTING -> "Reconnecting"
+                    else -> classTime(state.startedAt)
+                },
+            )
         }
-        Text(status, color = Stage.Quiet, style = MaterialTheme.typography.bodyLarge)
-        Text("End-to-end encrypted", color = Stage.Quiet, style = MaterialTheme.typography.bodyMedium)
+        Surface(onClick = { explaining = true }, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Row(
+                Modifier.heightIn(min = 40.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_lock), contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.tertiary)
+                Text("Private", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+    if (explaining) {
+        Sheet(onClose = { explaining = false }) {
+            SheetTitle("Only your two phones can open this class")
+            Text("Sound, video and notes are locked on one phone and unlocked on the other. LiveKit carries the call, but it can't hear or see it.")
+            Text("The key is inside the class link, so anyone who has the link can join. Keep it between the two of you.")
+        }
     }
 }
 
@@ -126,6 +147,74 @@ private fun classTime(startedAt: Long): String {
     return if (hours > 0) "$hours:$rest" else rest
 }
 
+// ---- the other person ----
+
+@Composable
+private fun Picture(state: CallManager.State, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val outline by animateColorAsState(if (state.otherSinging) colors.primary else Color.Transparent, label = "singing")
+    val shape = RoundedCornerShape(28.dp)
+    Box(modifier.clip(shape).background(colors.surfaceContainerHigh).border(3.dp, outline, shape), contentAlignment = Alignment.Center) {
+        val video = state.remoteVideo
+        if (video != null) {
+            VideoView(video, mirror = false, modifier = Modifier.fillMaxSize())
+        } else {
+            if (state.phase != CallManager.Phase.IN_CLASS) Ripples()
+            Avatar(state.otherName ?: "?", 112.dp)
+        }
+        if (state.otherMuted) {
+            Surface(Modifier.align(Alignment.TopEnd).padding(12.dp), shape = CircleShape, color = colors.surfaceContainer) {
+                Icon(
+                    painterResource(R.drawable.ic_mic_off),
+                    contentDescription = "Their microphone is off",
+                    modifier = Modifier.padding(8.dp).size(20.dp),
+                )
+            }
+        }
+        state.localVideo?.let {
+            VideoView(
+                it,
+                mirror = true,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).size(96.dp, 128.dp).clip(RoundedCornerShape(16.dp)),
+            )
+        }
+    }
+}
+
+/** Rings that spread from the picture for as long as the other person isn't here. */
+@Composable
+private fun Ripples() {
+    val color = MaterialTheme.colorScheme.primary
+    val spread by rememberInfiniteTransition(label = "waiting").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing)),
+        label = "spread",
+    )
+    Canvas(Modifier.size(224.dp)) {
+        val smallest = 56.dp.toPx()
+        for (ring in 0..1) {
+            val at = (spread + ring / 2f) % 1f
+            drawCircle(color.copy(alpha = 0.28f * (1 - at)), radius = smallest + (size.minDimension / 2 - smallest) * at)
+        }
+    }
+}
+
+// ---- warnings, the shift and the note ----
+
+@Composable
+private fun Cards(state: CallManager.State, modifier: Modifier) {
+    // This part scrolls when space is short, so that Mute and Leave are always in reach.
+    Column(
+        modifier.fillMaxWidth().padding(vertical = 12.dp).clip(RoundedCornerShape(24.dp)).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+    ) {
+        VisitorWarning(state)
+        EchoWarning(state)
+        if (state.role == Role.STUDENT) StudentCard(state) else TeacherCard(state)
+    }
+}
+
 /** A class is for two people, so they should know straight away about anyone else. */
 @Composable
 private fun VisitorWarning(state: CallManager.State) {
@@ -134,14 +223,14 @@ private fun VisitorWarning(state: CallManager.State) {
         state.visitorHere -> Warning(
             "${state.visitor} is also in this class and can hear you. If you don't know them, " +
                 if (teaching) "leave and make a new link for your student." else "leave and tell your teacher.",
-            color = Stage.Leave,
+            urgent = true,
         )
         state.visitor != null -> Warning(
             "${state.visitor} opened this class link too. " +
                 if (teaching) "To keep them out, make a new link for your student after class." else "Ask your teacher for a new one to keep them out.",
         )
-        state.lockedOut -> Warning(
-            "Someone is connected without the class link, so they can't hear or see you." +
+        state.unknownHere -> Warning(
+            "Someone else is connected but hasn't given a name. Without the class link they can't hear or see you." +
                 if (state.phase == CallManager.Phase.WAITING) " If it's your ${if (teaching) "student" else "teacher"}, ask them to open the newest link again." else "",
         )
     }
@@ -154,153 +243,154 @@ private fun EchoWarning(state: CallManager.State) {
 }
 
 @Composable
-private fun Warning(text: String, color: Color = Stage.Card) {
-    Surface(color = color, contentColor = Stage.Text, shape = RoundedCornerShape(12.dp)) {
-        Text(text, Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
+private fun Warning(text: String, urgent: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = if (urgent) colors.errorContainer else colors.surfaceContainerHigh,
+        contentColor = if (urgent) colors.onErrorContainer else colors.onSurface,
+    ) {
+        Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(painterResource(R.drawable.ic_warning), contentDescription = null, tint = if (urgent) colors.onErrorContainer else Meaning.Shift)
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+        }
     }
 }
 
-/** The heart of the screen: whose Sa is where, and the one switch that matters. */
 @Composable
-private fun ShiftPanel(state: CallManager.State) {
-    val context = LocalView.current.context
-    Surface(
-        modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
-        color = Stage.Card,
-        contentColor = Stage.Text,
-        shape = RoundedCornerShape(20.dp),
-    ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (state.role == Role.STUDENT) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SaBadge("Teacher", state.otherSa)
-                    Text(
-                        if (state.shiftOn) signed(state.gap) else "Off",
-                        Modifier.weight(1f),
-                        color = if (state.shiftOn) Stage.Brass else Stage.Quiet,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                    )
-                    SaBadge("You", state.mySa)
-                }
-                SwitchRow("Shift to my shruti", state.shiftOn) { CallManager.setShift(context, it) }
-                val other = state.copy(otherOctave = !state.otherOctave).gap
-                // With the same Sa on both sides there is nothing to choose.
-                if (state.shiftOn && (state.gap != 0 || state.otherOctave)) {
-                    TextButton(
-                        onClick = { CallManager.setOtherOctave(context, !state.otherOctave) },
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text(
-                            "Use the ${if (other > state.gap) "higher" else "lower"} octave (${signed(other)})",
-                            color = Stage.Text,
-                        )
-                    }
-                }
-                if (state.originalWanted) {
-                    Text("Your teacher is listening to your real voice.", color = Stage.Quiet)
-                }
-                if (state.note.isNotEmpty()) ClassNote("From your teacher", state.note)
-            } else {
-                val sa = state.otherSa
-                Text(
-                    when {
-                        sa == null -> "Your student's shruti shows here when they join."
-                        state.originalWanted -> "You're hearing their real voice, in ${sa.name}."
-                        state.studentShift == 0 -> "They sing in ${sa.name}. The shift is off on their phone."
-                        else -> "They sing in ${sa.name}. You hear them in ${state.mySa.name}."
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                SwitchRow("Hear their real voice", state.originalWanted, enabled = sa != null) { CallManager.askForOriginal(it) }
-                if (state.note.isNotEmpty()) ClassNote("Your note", state.note)
-                if (state.phase == CallManager.Phase.IN_CLASS) {
-                    var writing by rememberSaveable { mutableStateOf(false) }
-                    TextButton(onClick = { writing = true }, contentPadding = PaddingValues(0.dp)) {
-                        Text(if (state.note.isEmpty()) "Write a class note" else "Change the note", color = Stage.Text)
-                    }
-                    if (writing) {
-                        NoteDialog(
-                            current = state.note,
-                            hint = "Your student sees it straight away, and it stays in both class histories.",
-                            onSave = CallManager::writeNote,
-                            onClose = { writing = false },
-                        )
-                    }
+private fun StudentCard(state: CallManager.State) {
+    val context = LocalContext.current
+    val teacher = state.otherName ?: "your teacher"
+    Panel {
+        ShiftPicture(state.otherName ?: "Teacher", state.otherSa, state.mySa, Role.TEACHER, state.gap, state.shiftOn)
+        SwitchRow(
+            "Shift to my shruti",
+            if (state.shiftOn) "You hear $teacher in ${state.mySa.name}" else "You hear $teacher's real voice",
+            state.shiftOn,
+        ) { CallManager.setShift(context, it) }
+        // With the same Sa on both sides there is nothing to choose.
+        if (state.shiftOn && (state.gap != 0 || state.otherOctave)) {
+            val other = state.copy(otherOctave = !state.otherOctave).gap
+            FilledTonalButton(onClick = { CallManager.setOtherOctave(context, !state.otherOctave) }) {
+                Text("Try the ${if (other > state.gap) "higher" else "lower"} octave (${signed(other)})")
+            }
+        }
+        if (state.originalWanted) Note("$teacher is listening to your real voice.")
+        if (state.note.isNotEmpty()) ClassNote("From your teacher", state.note)
+    }
+}
+
+@Composable
+private fun TeacherCard(state: CallManager.State) {
+    val context = LocalContext.current
+    val student = state.otherName ?: "Your student"
+    val sa = state.otherSa
+    if (sa == null) {
+        Panel {
+            PanelTitle("Is $student on the way?")
+            Note("The class starts as soon as they join. Send the link again if they can't find it.")
+            state.link?.let { link ->
+                FilledTonalButton(onClick = { shareClass(context, link) }) {
+                    Icon(painterResource(R.drawable.ic_share), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("Send class link", Modifier.padding(start = 8.dp))
                 }
             }
         }
+        return
+    }
+    var writing by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        val shifted = state.studentShift != 0 && !state.originalWanted
+        ShiftPicture(student, sa, state.mySa, Role.STUDENT, -state.studentShift, shifted)
+        SwitchRow(
+            "Hear their real voice",
+            when {
+                state.originalWanted -> "You hear $student in ${sa.name}, as they sing"
+                state.studentShift == 0 -> "The shift is off on their phone"
+                else -> "You hear $student in ${state.mySa.name}"
+            },
+            state.originalWanted,
+        ) { CallManager.askForOriginal(it) }
+        if (state.note.isNotEmpty()) ClassNote("Your note", state.note)
+        TextButton(onClick = { writing = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Icon(painterResource(R.drawable.ic_edit_note), contentDescription = null)
+            Text(if (state.note.isEmpty()) "Write a class note" else "Change the note", Modifier.padding(start = 8.dp))
+        }
+    }
+    if (writing) {
+        NoteDialog(
+            current = state.note,
+            hint = "Your student sees it straight away, and it stays in both class histories.",
+            onSave = CallManager::writeNote,
+            onClose = { writing = false },
+        )
     }
 }
 
 @Composable
 private fun ClassNote(label: String, note: String) {
     Column {
-        Text(label, color = Stage.Quiet, style = MaterialTheme.typography.bodyMedium)
+        Note(label)
         Text(note, style = MaterialTheme.typography.bodyLarge)
     }
 }
 
 @Composable
-private fun SaBadge(label: String, sa: Shruti?) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = Stage.Quiet, style = MaterialTheme.typography.bodyMedium)
-        Text(sa?.name ?: "–", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+private fun SwitchRow(label: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(on, role = SemanticsRole.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            Note(detail)
+        }
+        Switch(checked = on, onCheckedChange = null) // The whole row is the switch.
     }
 }
 
-@Composable
-private fun SwitchRow(label: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Switch(
-            checked = on,
-            onCheckedChange = onChange,
-            enabled = enabled,
-            colors = SwitchDefaults.colors(checkedThumbColor = Stage.Background, checkedTrackColor = Stage.Brass),
-        )
-    }
-}
+// ---- the call buttons ----
 
 @Composable
 private fun Controls(state: CallManager.State, onToggleCamera: () -> Unit) {
-    Row(Modifier.overVideo(state).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        RoundButton(
-            icon = if (state.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off,
-            label = if (state.micOn) "Mute" else "Unmute",
-            color = if (state.micOn) Stage.Button else Stage.Text,
-            tint = if (state.micOn) Stage.Text else Stage.Background,
-            onClick = { CallManager.toggleMic() },
-        )
-        RoundButton(
-            icon = if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
-            label = if (state.cameraOn) "Camera off" else "Camera on",
-            color = Stage.Button,
-            tint = Stage.Text,
-            onClick = onToggleCamera,
-        )
-        RoundButton(
-            icon = R.drawable.ic_call_end,
-            label = "Leave",
-            color = Stage.Leave,
-            tint = Color.White,
-            onClick = { CallManager.leave() },
-        )
+    Surface(Modifier.padding(bottom = 12.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CallButton(
+                icon = if (state.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off,
+                label = if (state.micOn) "Mute" else "Unmute",
+                on = state.micOn,
+                onClick = { CallManager.toggleMic() },
+            )
+            CallButton(
+                icon = if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
+                label = if (state.cameraOn) "Turn camera off" else "Turn camera on",
+                on = state.cameraOn,
+                onClick = onToggleCamera,
+            )
+            Surface(onClick = { CallManager.leave() }, shape = CircleShape, color = Meaning.Leave, contentColor = Color.White) {
+                Box(Modifier.size(84.dp, 56.dp), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_call_end), contentDescription = "Leave", modifier = Modifier.size(28.dp))
+                }
+            }
+        }
     }
 }
 
-/** Keeps light text readable when the other person's camera fills the screen. */
-private fun Modifier.overVideo(state: CallManager.State): Modifier =
-    if (state.remoteVideo == null) this else background(Stage.Card, RoundedCornerShape(16.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
-
+/** Grey while it is on, pink with a line through it while it is off. */
 @Composable
-private fun RoundButton(@DrawableRes icon: Int, label: String, color: Color, tint: Color, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Surface(onClick = onClick, shape = CircleShape, color = color) {
-            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.padding(18.dp).size(28.dp), tint = tint)
+private fun CallButton(@DrawableRes icon: Int, label: String, on: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (on) colors.surfaceContainerHighest else colors.onErrorContainer,
+        contentColor = if (on) colors.onSurface else colors.errorContainer,
+    ) {
+        Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(26.dp))
         }
-        Text(label, color = Stage.Quiet, fontSize = 12.sp)
     }
 }
 

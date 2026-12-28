@@ -85,11 +85,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        CallManager.resumeCamera()
+        CallManager.screenShown()
     }
 
     override fun onStop() {
-        if (!isChangingConfigurations) CallManager.pauseCamera()
+        if (!isChangingConfigurations) CallManager.screenHidden()
         super.onStop()
     }
 
@@ -107,9 +107,9 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val label: String, @DrawableRes val icon: Int) {
-    HOME("Home", R.drawable.ic_home),
-    CLASSES("Classes", R.drawable.ic_event_note),
+private enum class Tab(val label: String, @DrawableRes val icon: Int, @DrawableRes val picked: Int) {
+    HOME("Home", R.drawable.ic_home, R.drawable.ic_home_fill),
+    CLASSES("Classes", R.drawable.ic_event_note, R.drawable.ic_event_note_fill),
 }
 
 @Composable
@@ -118,6 +118,7 @@ private fun App(store: Store, lastClass: ClassLink?, linksOpened: Int, onLink: (
     var profile by remember { mutableStateOf(store.profile) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var student by rememberSaveable { mutableStateOf<String?>(null) }
     val withPermissions = rememberPermissionAsker()
     val context = LocalContext.current
     val known = profile
@@ -132,66 +133,73 @@ private fun App(store: Store, lastClass: ClassLink?, linksOpened: Int, onLink: (
                 withPermissions(listOf(Manifest.permission.CAMERA), Manifest.permission.CAMERA) { CallManager.toggleCamera() }
             },
         )
-        known == null || editing -> ProfileScreen(known) { name, role, sa ->
+        known == null || editing -> ProfileScreen(known, onCancel = { editing = false }) { name, role, sa ->
             store.profile = Profile(known?.id.orEmpty(), name, role, sa)
             profile = store.profile
             editing = false
         }
         else -> Column {
+            val history = History.of(context)
+            val changes by history.changes.collectAsStateWithLifecycle()
+            val classes by produceState<List<ClassRecord>?>(null, changes, known.role) {
+                value = withContext(Dispatchers.IO) { history.all() }.filter { it.role == known.role }
+            }
             Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars)) {
                 when (tab) {
                     Tab.HOME -> HomeScreen(
                         store = store,
                         profile = known,
+                        classes = classes.orEmpty(),
                         lastClass = lastClass,
                         message = call.message,
                         onDismissMessage = CallManager::clearMessage,
                         onEditProfile = { editing = true },
                         onLinkPasted = onLink,
-                        onJoin = { link, role, student ->
+                        onJoin = { link, role, who ->
                             withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) {
-                                CallManager.join(context, link, role, student)
+                                CallManager.join(context, link, role, who)
                             }
+                        },
+                        onPastClasses = {
+                            student = it
+                            tab = Tab.CLASSES
                         },
                         withMicrophone = { action ->
                             withPermissions(listOf(Manifest.permission.RECORD_AUDIO), Manifest.permission.RECORD_AUDIO, action)
                         },
                     )
-                    Tab.CLASSES -> Classes(store, known.role, onHome = { tab = Tab.HOME })
+                    Tab.CLASSES -> {
+                        val scope = rememberCoroutineScope()
+                        BackHandler { tab = Tab.HOME }
+                        classes?.let {
+                            ClassesScreen(
+                                role = known.role,
+                                students = remember { store.students },
+                                classes = it,
+                                openStudent = student,
+                                onOpenStudent = { id -> student = id },
+                                onNote = { record, note -> scope.launch(Dispatchers.IO) { history.setNote(record.id, note) } },
+                                onDelete = { record -> scope.launch(Dispatchers.IO) { history.delete(record.id) } },
+                            )
+                        }
+                    }
                 }
             }
-            NavigationBar {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 Tab.entries.forEach {
                     NavigationBarItem(
                         selected = tab == it,
-                        onClick = { tab = it },
-                        icon = { Icon(painterResource(it.icon), contentDescription = null) },
+                        onClick = {
+                            tab = it
+                            student = null
+                        },
+                        icon = { Icon(painterResource(if (tab == it) it.picked else it.icon), contentDescription = null) },
                         label = { Text(it.label) },
                     )
                 }
             }
         }
     }
-}
-
-/** The Classes tab, fed from this phone's history. */
-@Composable
-private fun Classes(store: Store, role: Role, onHome: () -> Unit) {
-    val history = History.of(LocalContext.current)
-    val changes by history.changes.collectAsStateWithLifecycle()
-    val classes by produceState<List<ClassRecord>?>(null, changes) {
-        value = withContext(Dispatchers.IO) { history.all() }.filter { it.role == role }
-    }
-    val scope = rememberCoroutineScope()
-    BackHandler(onBack = onHome)
-    val loaded = classes ?: return
-    ClassesScreen(
-        role = role,
-        students = remember { store.students },
-        classes = loaded,
-        onNote = { record, note -> scope.launch(Dispatchers.IO) { history.setNote(record.id, note) } },
-        onDelete = { record -> scope.launch(Dispatchers.IO) { history.delete(record.id) } },
-    )
 }
 
 /** The microphone is essential. The others make the notification and Bluetooth earphones work. */

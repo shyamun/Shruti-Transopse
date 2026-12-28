@@ -70,21 +70,21 @@ private fun Key(note: Int, black: Boolean, selected: Boolean, onSelect: (Int) ->
     val colors = MaterialTheme.colorScheme
     val fill = when {
         selected -> colors.primary
-        black -> Color(0xFF2B222E)
-        else -> Color(0xFFFFFDFA)
+        black -> Color(0xFF202124)
+        else -> Color.White
     }
     val ink = when {
         selected -> colors.onPrimary
-        black -> Color(0xFFF1E9F4)
-        else -> Color(0xFF2B222E)
+        black -> Color.White
+        else -> Color(0xFF202124)
     }
-    val shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp, topStart = 2.dp, topEnd = 2.dp)
+    val shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomStart = 12.dp, bottomEnd = 12.dp)
     val spoken = "${Shruti.NAMES[note]}, ${Shruti.KATTAI[note]} kattai"
     Box(
         modifier
             .clip(shape)
             .background(fill)
-            .border(1.dp, if (black) Color.Transparent else colors.outline, shape)
+            .border(1.dp, if (black) Color.Transparent else colors.outlineVariant, shape)
             .selectable(selected = selected, role = SemanticsRole.RadioButton, onClick = { onSelect(note) })
             .semantics { contentDescription = spoken },
         contentAlignment = Alignment.BottomCenter,

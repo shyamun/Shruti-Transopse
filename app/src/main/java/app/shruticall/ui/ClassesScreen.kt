@@ -1,7 +1,7 @@
 package app.shruticall.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,15 +11,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,8 +33,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.shruticall.R
 import app.shruticall.data.ClassRecord
 import app.shruticall.data.ClassTimes
 import app.shruticall.data.Role
@@ -51,11 +55,12 @@ fun ClassesScreen(
     role: Role,
     students: List<Student>,
     classes: List<ClassRecord>,
+    openStudent: String?,
+    onOpenStudent: (id: String?) -> Unit,
     onNote: (ClassRecord, String) -> Unit,
     onDelete: (ClassRecord) -> Unit,
 ) {
     var byDate by rememberSaveable { mutableStateOf(false) }
-    var openStudent by rememberSaveable { mutableStateOf<String?>(null) }
     var openClass by rememberSaveable { mutableStateOf<Long?>(null) }
     // Kept here, so that going back from a class returns to the same place in the list.
     val mainList = rememberLazyListState()
@@ -71,17 +76,24 @@ fun ClassesScreen(
 
     when {
         shown != null -> ClassDetails(shown, teaching, times, onNote, onDelete, onBack = { openClass = null })
-        student != null -> Page(student, onBack = { openStudent = null }, studentList) {
+        student != null -> Page(student, onBack = { onOpenStudent(null) }, studentList) {
             classList("$student's music classes", classes.filter { it.key == openStudent }, times, teaching, withNames = false) { openClass = it }
         }
         else -> Page("Classes", onBack = null, mainList) {
-            if (teaching) item { TwoWay("Students", "Classes", secondPicked = byDate, onPick = { byDate = it }) }
+            if (teaching) {
+                item { Column(Modifier.padding(bottom = 16.dp)) { TwoWay("Students", "All classes", secondPicked = byDate, onPick = { byDate = it }) } }
+            }
             if (teaching && !byDate) {
-                if (names.isEmpty()) item { Note("Your students show up here once you add them on the Home tab.") }
-                items(names.toList(), key = { (id, _) -> id }) { (id, name) ->
+                if (names.isEmpty()) item { Empty("Your students show up here once you add them on the Home tab.") }
+                itemsIndexed(names.toList(), key = { _, (id, _) -> id }) { i, (id, name) ->
                     val theirs = classes.filter { it.key == id }
-                    val summary = if (theirs.isEmpty()) "No classes yet" else "${totalText(theirs)}. Last on ${times.day(theirs.first())}"
-                    Entry(name, summary, end = null) { openStudent = id }
+                    Entry(
+                        title = name,
+                        detail = if (theirs.isEmpty()) "No classes yet" else "${totalText(theirs)}. Last on ${times.day(theirs.first())}",
+                        shape = groupShape(i, names.size),
+                        onClick = { onOpenStudent(id) },
+                        start = { Avatar(name, 44.dp) },
+                    )
                 }
             } else {
                 classList("All my music classes", classes, times, teaching, withNames = true) { openClass = it }
@@ -96,15 +108,10 @@ private fun Page(title: String, onBack: (() -> Unit)?, state: LazyListState, con
     LazyColumn(
         Modifier.fillMaxSize().safeDrawingPadding(),
         state,
-        contentPadding = PaddingValues(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(GroupGap),
     ) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                if (onBack != null) OutlinedButton(onClick = onBack) { Text("Back") }
-            }
-        }
+        item { TopBar(title, onBack) }
         content()
     }
 }
@@ -118,51 +125,49 @@ private fun LazyListScope.classList(
     withNames: Boolean,
     onOpen: (Long) -> Unit,
 ) {
-    if (classes.isEmpty()) item { Note("No classes yet. Each one is added here by itself.") }
+    if (classes.isEmpty()) item { Empty("No classes yet. Each one is added here by itself.") }
     times.byMonth(classes).forEach { (month, inMonth) ->
         item(key = month.toString()) {
             val context = LocalContext.current
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(start = 4.dp, top = 8.dp, bottom = 6.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     PanelTitle(times.name(month))
                     if (teaching) Note(totalText(inMonth))
                 }
                 if (teaching) {
-                    TextButton(onClick = {
+                    IconButton(onClick = {
                         shareText(context, times.message(title, month, inMonth, withNames), "Share ${times.name(month)}")
-                    }) { Text("Share") }
+                    }) { Icon(painterResource(R.drawable.ic_share), contentDescription = "Share ${times.name(month)}") }
                 }
             }
         }
-        items(inMonth, key = { it.id }) {
-            val detail = if (withNames) "${times.start(it)}, ${it.name}" else times.start(it)
-            Entry(times.day(it), detail, end = roundedText(it.length)) { onOpen(it.id) }
+        itemsIndexed(inMonth, key = { _, record -> record.id }) { i, record ->
+            Entry(
+                title = times.day(record),
+                detail = if (withNames) "${times.start(record)}, ${record.name}" else times.start(record),
+                shape = groupShape(i, inMonth.size),
+                onClick = { onOpen(record.id) },
+                start = if (withNames) ({ Avatar(record.name, 44.dp) }) else null,
+                end = { Text(roundedText(record.length), Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge) },
+            )
         }
     }
 }
 
 @Composable
-private fun Entry(title: String, detail: String, end: String?, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+private fun Empty(text: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = 64.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(
-            Modifier.padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(Modifier.weight(1f)) {
-                PanelTitle(title)
-                Note(detail)
-            }
-            if (end != null) {
-                Text(end, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            }
-        }
+        Icon(
+            painterResource(R.drawable.ic_event_note),
+            contentDescription = null,
+            modifier = Modifier.size(48.dp),
+            tint = MaterialTheme.colorScheme.primary,
+        )
+        Text(text, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
     }
 }
 
@@ -180,37 +185,43 @@ private fun ClassDetails(
     var writing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
 
-    Page(times.fullDay(record), onBack, rememberLazyListState()) {
+    Page("Class details", onBack, rememberLazyListState()) {
         item {
-            Panel {
-                Detail(if (teaching) "Student" else "Teacher", record.name)
-                Detail("Started", times.start(record))
-                Detail("Ended", times.end(record))
-                Detail("Duration", exactText(record.length))
-                Detail("Teacher's Sa", inFull(if (teaching) record.mySa else record.otherSa))
-                Detail("Student's Sa", inFull(if (teaching) record.otherSa else record.mySa))
-            }
-        }
-        if (record.note.isNotEmpty()) {
-            item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Panel {
-                    PanelTitle("Class note")
-                    Text(record.note)
-                }
-            }
-        }
-        if (teaching) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { writing = true }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                        Text(if (record.note.isEmpty()) "Add a note" else "Change note")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Avatar(record.name, 56.dp)
+                        Column {
+                            Text(record.name, style = MaterialTheme.typography.titleLarge)
+                            Note(times.fullDay(record))
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { shareText(context, times.message(record), "Share this class") },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                    ) { Text("Share") }
                 }
-                TextButton(onClick = { deleting = true }) { Text("Delete this class") }
+                Panel {
+                    Detail(R.drawable.ic_schedule, "Time", "${times.start(record)} to ${times.end(record)}")
+                    Detail(R.drawable.ic_timer, "Duration", exactText(record.length))
+                    Detail(R.drawable.ic_school, "Teacher's Sa", inFull(if (teaching) record.mySa else record.otherSa))
+                    Detail(R.drawable.ic_music_note, "Student's Sa", inFull(if (teaching) record.otherSa else record.mySa))
+                }
+                if (record.note.isNotEmpty()) {
+                    Panel {
+                        PanelTitle("Class note")
+                        Text(record.note)
+                    }
+                }
+                if (teaching) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        IconTextButton(R.drawable.ic_edit_note, if (record.note.isEmpty()) "Add a note" else "Change note", Modifier.weight(1f)) { writing = true }
+                        IconTextButton(R.drawable.ic_share, "Share", Modifier.weight(1f)) {
+                            shareText(context, times.message(record), "Share this class")
+                        }
+                    }
+                    TextButton(
+                        onClick = { deleting = true },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    ) { Text("Delete this class") }
+                }
             }
         }
     }
@@ -228,12 +239,23 @@ private fun ClassDetails(
     }
 }
 
+@Composable
+private fun IconTextButton(@DrawableRes icon: Int, text: String, modifier: Modifier, onClick: () -> Unit) {
+    FilledTonalButton(onClick = onClick, modifier = modifier.heightIn(min = 48.dp)) {
+        Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(20.dp))
+        Text(text, Modifier.padding(start = 8.dp))
+    }
+}
+
 private fun inFull(sa: Shruti): String = "${sa.name} (${sa.kattai} kattai)"
 
 @Composable
-private fun Detail(label: String, value: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, Modifier.weight(1.5f), fontWeight = FontWeight.SemiBold)
+private fun Detail(@DrawableRes icon: Int, label: String, value: String) {
+    Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Column {
+            Note(label)
+            Text(value, style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }

@@ -28,6 +28,7 @@ C3, G3, A3 = 130.81, 196.0, 220.0
 ROOM = "chk-room-one"
 KEY = "Ab3dEf6hIj9kLm2nOp5qRs"
 ORANGE = (235, 120, 30)
+SINGING = (168, 199, 250)  # the line around whoever is singing
 CLOCK = r"\d+:\d\d [AP]M"
 APP = "app.shruticall"
 TEACHER_APP = "app.shruticall.teacher"
@@ -240,10 +241,9 @@ def tap(pattern, seconds=25, scroll=False):
     return hit
 
 
-def tap_lowest_but(n, pattern):
-    """For a word that is on screen more than once, such as Classes in the title, the toggle and the tab."""
-    hits = sorted((y, x) for text, x, y, _ in nodes() if re.fullmatch(pattern, text))
-    y, x = hits[-1 - n]
+def tap_lowest(pattern):
+    """For a word that is on screen more than once, such as Join class on the page and in the sheet over it."""
+    y, x = max((y, x) for text, x, y, _ in nodes() if re.fullmatch(pattern, text))
     shell(f"input tap {x} {y}")
     time.sleep(0.8)
 
@@ -259,7 +259,11 @@ def tap_switch():
 
 def type_into(label, text):
     tap(label)
-    shell(f"input text '{text}'")
+    for _ in range(3):
+        shell(f"input text '{text}'")
+        if find(re.escape(text), 5):
+            break
+        shell("input keyevent 123" + " 67" * (len(text) + 5))  # A busy emulator drops keys. Wipe it all and type again.
     shell("input keyevent 111")  # puts the keyboard away
     time.sleep(0.8)
 
@@ -289,8 +293,8 @@ class Caller:
         lock = rtc.E2EEOptions(key_provider_options=rtc.KeyProviderOptions(shared_key=self.key.encode())) if self.key else None
         await self.room.connect("ws://127.0.0.1:7880", token(self.name, room), rtc.RoomOptions(encryption=lock))
         source = rtc.AudioSource(RATE, 1)
-        track = rtc.LocalAudioTrack.create_audio_track("voice", source)
-        await self.room.local_participant.publish_track(track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE, dtx=False))
+        self.voice = rtc.LocalAudioTrack.create_audio_track("voice", source)
+        await self.room.local_participant.publish_track(self.voice, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE, dtx=False))
         self.jobs.append(asyncio.create_task(self._sing(source)))
         self.hello()
 
@@ -406,9 +410,32 @@ async def join_class(teacher):
     return attempt
 
 
+def server_says(*words, seconds=10):
+    """Waits for a line in the LiveKit server's log with all of these words in it."""
+    end = time.time() + seconds
+    while time.time() < end:
+        log = subprocess.run(["docker", "logs", "--since", "30s", "livekit"], capture_output=True, text=True)
+        if any(all(word in line for word in words) for line in (log.stdout + log.stderr).splitlines()):
+            return True
+        time.sleep(1)
+    return False
+
+
+async def picture_of(colour, seconds=12):
+    """Whether the other person's camera, pointed at a plain wall, shows up on the phone's screen."""
+    end = time.time() + seconds
+    while True:
+        await run(photo, "6-camera")
+        screen = Image.open(OUT / "6-camera.png").convert("RGB")
+        dot = screen.getpixel((screen.width // 3, screen.height // 3))
+        if max(abs(a - b) for a, b in zip(dot, colour)) < 40 or time.time() > end:
+            return max(abs(a - b) for a, b in zip(dot, colour)) < 40, dot
+        await asyncio.sleep(1)
+
+
 async def student_class(teacher):
     await open_link()
-    check("first launch asks for your shruti", await run(find, "Set your shruti"))
+    check("first launch asks for your shruti", await run(find, "Welcome to Shruti Call") and await run(find, "Where is your Sa\\?", 5))
     await run(photo, "1-first-launch")
     await run(type_into, "Your name", "Ananya")
     await run(tap, "G, 5 kattai")
@@ -421,14 +448,25 @@ async def student_class(teacher):
     check("joins and tells the teacher who it is", await teacher.told(type="hello", name="Ananya", sa=19), f"attempt {attempt}")
     check("shows the shift", await run(find, r"\+7"))
     check("tells the teacher how far it shifts", await teacher.told(type="shift", semitones=7))
-    check("says the call is encrypted", await run(find, "End-to-end encrypted", 5))
     await run(photo, "4-in-class")
+    await run(tap, "Private")
+    check("explains that the call is private", await run(find, "Only your two phones can open this class", 10))
+    await run(photo, "4-private")
+    await run(shell, "input keyevent KEYCODE_BACK")
+    await run(find, "Shift to my shruti")
 
     teacher.singing = True
     await asyncio.sleep(2)
+    await run(photo, "4-singing")
     got = pitch(await run(hear_speaker))
     check("student hears the teacher's C as G", near(got, G3), f"wanted {G3} Hz, heard {got and round(got, 1)}")
     teacher.singing = False
+    screen = Image.open(OUT / "4-singing.png").convert("RGB")
+    line = screen.crop((0, 900, 60, 901)).getdata()
+    check("shows that the teacher is singing", any(max(abs(a - b) for a, b in zip(dot, SINGING)) < 12 for dot in line))
+    teacher.voice.mute()
+    check("shows when the teacher's microphone is off", await run(find, "Their microphone is off", 10))
+    teacher.voice.unmute()
     with Microphone(G3):
         await asyncio.sleep(2)
         got = await teacher.hears()
@@ -452,25 +490,35 @@ async def student_class(teacher):
     await run(tap_switch)
     check("and on again", await teacher.told(type="shift", semitones=7))
     teacher.messages.clear()
-    await run(tap, "Use the lower octave .*")
+    await run(tap, "Try the lower octave .*")
     check("the octave button gives the smaller shift", await teacher.told(type="shift", semitones=-5))
-    await run(tap, "Use the higher octave .*")
+    await run(tap, "Try the higher octave .*")
 
-    await run(tap, "Camera on")
+    await run(tap, "Turn camera on")
     await teacher.show(ORANGE)
-    await asyncio.sleep(5)
-    await run(photo, "6-camera")
+    seen, colour = await picture_of(ORANGE)
+    check("student sees the teacher", seen, colour)
     check("teacher sees the student", len(teacher.seen.get(teacher.app(), [])) > 10, f"{len(teacher.seen.get(teacher.app(), []))} pictures")
-    screen = Image.open(OUT / "6-camera.png").convert("RGB")
-    colour = screen.getpixel((screen.width // 3, screen.height // 2))
-    check("student sees the teacher", max(abs(a - b) for a, b in zip(colour, ORANGE)) < 40, colour)
+    back = []
+    for _ in range(4):
+        await teacher.stop_showing()
+        await asyncio.sleep(1)
+        await teacher.show(ORANGE)
+        back.append(await picture_of(ORANGE))
+    check("and again each time the teacher's camera comes back", all(seen for seen, _ in back), [colour for _, colour in back])
+
+    await run(shell, "input keyevent KEYCODE_HOME")
+    check("off the screen, the phone stops receiving the camera", await run(server_says, "close downtrack", teacher.camera.sid))
+    await open_app()
+    seen, colour = await picture_of(ORANGE)
+    check("and the picture is back when the app is", seen, colour)
 
 
 async def eavesdropper(teacher):
     """Someone LiveKit lets in, but who doesn't have the class link."""
     spy = Caller("spy", note=A3, key=None)
     await spy.join()
-    check("warns that someone without the link is there", await run(find, "Someone is connected without the class link.*", 40))
+    check("warns that someone without the link is there", await run(find, "Someone else is connected but hasn't given a name.*", 40))
     await run(photo, "7-eavesdropper")
     # A decoder will draw something from almost any scrambled data, so look at what it drew.
     real = teacher.seen[teacher.app()][-1]
@@ -478,9 +526,9 @@ async def eavesdropper(teacher):
     check("the eavesdropper can't make out the pictures", max(alike, default=0) < 0.6, f"{len(alike)} pictures, likeness {[round(a, 2) for a in alike[:5]]}")
 
     # The test machine can't keep the sound steady while it also draws and films.
-    await run(tap, "Camera off")
+    await run(tap, "Turn camera off")
     await teacher.stop_showing()
-    check("the student's camera goes off", await run(find, "Camera on", 5))
+    check("the student's camera goes off", await run(find, "Turn camera on", 5))
     await asyncio.sleep(2)
 
     # One at a time: when both sing the same note, the phone takes the student for an echo of its speaker.
@@ -515,7 +563,7 @@ async def eavesdropper(teacher):
     check("and knows every track is encrypted", app.tracks and all(t.encryption == 1 for t in app.tracks))
     await spy.leave()
     await asyncio.sleep(2)
-    check("the warning goes when they do", not await run(find, "Someone is connected.*", 2))
+    check("the warning goes when they do", not await run(find, "Someone else is connected.*", 2))
 
 
 async def uninvited(teacher):
@@ -565,7 +613,7 @@ async def in_the_background(teacher):
     await run(tap, "Classes")
     check("a student's Classes tab lists the class", await run(find, CLOCK + ", Lakshmi", 10) and await run(find, "Under 15 min", 5))
     await run(photo, "9-student-classes")
-    check("with nothing else to choose", not await run(find, "Students|Share", 1))
+    check("with nothing else to choose", not await run(find, "Students|All classes|Share .*", 1))
     await run(tap, CLOCK + ", Lakshmi")
     check("tapping it gives the exact length", await run(find, r"\d+ min( \d+ sec)?", 10) and await run(find, "Teacher's Sa", 5))
     await run(photo, "9-student-class")
@@ -610,7 +658,14 @@ async def joining_again(teacher):
     await run(tap, "Join class")
     check("a link with a wrong server says so", await run(find, "LiveKit doesn't accept this class link.*"))
     await run(tap, "OK")
-    await open_link()
+    teacher.messages.clear()
+    await run(tap, "Join with another link")
+    await run(type_into, "Class link", f"#r={ROOM}&k={KEY}&s=test-server&t=Lakshmi&sa=0")
+    check("a pasted link is recognised", await run(find, "Join with a link", 5) and await run(find, "Lakshmi's class", 5))
+    await run(photo, "10-pasted-link")
+    await run(tap_lowest, "Join class")
+    check("and joins straight away", await teacher.told(type="hello", role="STUDENT", seconds=30))
+    await run(tap, "Leave", 30)
 
 
 def saved_students(app=APP):
@@ -625,23 +680,31 @@ def past_classes(app=APP):
 
 
 async def set_up_teacher(student):
+    """Fills in everything a new teacher is asked for, and gives back the message their first student gets."""
     await run(tap, "I teach")
     await run(tap, "C, 1 kattai", 25, True)
     await run(tap, "Lower voice", 25, True)
     await run(tap, "Save", 25, True)
     check("a new teacher is asked for the class server", await run(find, "Connect your class server"))
     await run(type_into, "Token server ID", "wrong")
-    await run(tap, "Save", 25, True)
+    await run(tap, "Connect", 25, True)
     check("a wrong ID is caught straight away", await run(find, "LiveKit doesn't know this ID.*"))
     await run(photo, "11-wrong-server")
     await run(tap, "wrong")
     await run(shell, "input keyevent KEYCODE_MOVE_END " + "KEYCODE_DEL " * 5)
     await run(type_into, "Token server ID", "test-server")
-    await run(tap, "Save", 25, True)
-    await run(tap, "Add a student", 25, True)
+    await run(tap, "Connect", 25, True)
+    await run(find, "Add your first student")
+    await run(photo, "11-no-students")
+    await run(tap, "New student")
     await run(type_into, "Student's name", student)
-    await run(tap, "Add")
-    check("the student is listed", await run(find, student))
+    await run(photo, "11-new-student")
+    await run(tap, "Add and send link")
+    message = await run(find, "Join my music class.*", 15)
+    await run(photo, "12-share")
+    await run(shell, "input keyevent KEYCODE_BACK")
+    check("the student is listed", await run(find, "Your students") and await run(find, student, 5))
+    return message[0] if message else ""
 
 
 async def both_apps():
@@ -667,13 +730,13 @@ async def both_apps():
             opening = asyncio.sleep(3)
 
     def teacher_joins(until):
-        return join(open_app(TEACHER_APP), "Start class", until)
+        return join(open_app(TEACHER_APP), "Start", until)
 
     def student_joins(until):
         return join(open_link(link["code"], link["key"]), "Join class", until)
 
     await student_joins("Waiting for your teacher")
-    attempt = await teacher_joins("They sing in G. You hear them in C.")
+    attempt = await teacher_joins("You hear Ananya in C")
     check("two real apps meet", attempt, f"attempt {attempt}")
     await run(photo, "18-both-teacher")
     with Microphone(G3):
@@ -725,26 +788,27 @@ async def both_apps():
 
 
 async def teacher_side():
-    await run(tap, "Change")
-    await set_up_teacher("Rohan")
+    await run(tap, "Your details")
+    await run(photo, "11-you")
+    await run(tap, "Change your details")
+    shared = await set_up_teacher("Rohan")
     await run(photo, "11-teacher-home")
-
     first = (await run(saved_students))[0]
-    await run(tap, "Share link")
-    shared = await run(find, "Join my music class.*", 15)
-    await run(photo, "12-share")
-    check("the shared link carries the room and its key", shared and f"#r={first['code']}&k={first['key']}&" in shared[0])
-    await run(shell, "input keyevent KEYCODE_BACK")
+    check("the link sent to a new student carries the room and its key", f"#r={first['code']}&k={first['key']}&" in shared)
 
-    await run(tap, "Start class")
+    await run(tap, "Start")
     check("the teacher waits in the class", await run(find, "Waiting for your student", 40))
+    await run(tap, "Send class link")
+    again = await run(find, "Join my music class.*", 15)
+    check("and can send the link again from there", again and again[0] == shared)
+    await run(shell, "input keyevent KEYCODE_BACK")
     check("with the student's name on top", await run(find, "Rohan", 5))
     await run(photo, "13-teacher-waiting")
     student = Caller("Rohan K", "STUDENT", 19, key=first["key"])
     await student.join(first["code"])
     check("hears from the teacher's phone", await student.told(type="hello", name="Ananya", role="TEACHER", sa=0, seconds=15))
     await student.say(type="shift", semitones=7)
-    check("shows who came and where they sing", await run(find, "They sing in G. You hear them in C.") and await run(find, "Rohan K", 5))
+    check("shows who came and where they sing", await run(find, "You hear Rohan K in C") and await run(find, "G", 5))
     await run(photo, "14-teacher-in-class")
     student.singing = True
     await asyncio.sleep(2)
@@ -760,8 +824,8 @@ async def teacher_side():
     await run(tap, "Leave")
     await student.leave()
 
-    await run(tap, "More")
-    await run(photo, "15-more")
+    await run(tap, "Rohan")
+    await run(photo, "15-student")
     await run(tap, "Make a new link")
     await run(photo, "16-new-link")
     await run(tap, "Make new link")
@@ -796,11 +860,11 @@ async def a_busy_teacher():
     seen = [t for t, *_ in await run(nodes)]
     check("a student's classes are rounded to half hours", "1 hr 30 min" in seen and seen.count("1 hr") == 2, seen)
     await run(photo, "21-one-student")
-    await run(tap, "Share")
+    await run(tap, r"Share \w+ 20\d\d")
     check("a month can be shared", await run(find, r"Meera's music classes, \w+ 20\d\d.*Total: \d class.*", 15))
     await run(shell, "input keyevent KEYCODE_BACK")
     await run(tap, "Back")
-    await run(tap_lowest_but, 1, "Classes")
+    await run(tap, "All classes")
     await asyncio.sleep(1)
     seen = [t for t, *_ in await run(nodes)]
     order = [t.split(", ")[1] for t in seen if re.fullmatch(CLOCK + r", \w+", t)]
@@ -824,7 +888,8 @@ async def a_busy_teacher():
 
 
 async def try_the_shift():
-    await run(find, "Record", 25, True)
+    await run(tap, "Hear your voice shifted", 25, True)
+    await run(find, "Record")
     listening = asyncio.create_task(run(hear_speaker, 24))
     await run(tap, "Record")
     with Microphone(G3):  # the emulator only takes sound once something is recording
@@ -837,6 +902,7 @@ async def try_the_shift():
     check("the voice test plays it as sung, then shifted", sung and moved and max(sung) < min(moved), f"heard {heard}")
     await run(photo, "17-voice-test")
     check("and is ready to go again", await run(find, "Record", 25))
+    await run(shell, "input keyevent KEYCODE_BACK")
 
 
 async def nothing_given_away():
@@ -856,6 +922,8 @@ async def main():
     print(adb("install", "-r", "-g", "app/build/outputs/apk/check/app-check.apk"))
     adb("logcat", "-c")
     shell("settings put global hide_error_dialogs 1")  # a slow launcher must not cover the app
+    shell("svc wifi disable")  # the emulator's make-believe Wi-Fi drops calls that its mobile data carries fine
+    time.sleep(5)
     global pb, phone
     pb, phone = emulator()
     teacher = Caller("Lakshmi", "TEACHER", 0)

@@ -14,10 +14,11 @@ the teacher's Sa. Android only for now.
 3. **Install.** On an Android phone, download `shruti-call.apk` from the
    [test build](https://github.com/shyamun/Shruti-Transopse/releases/tag/test-build) and open it.
 4. **First class.** On the teacher's phone choose "I teach", set the Sa, paste the token server ID,
-   add a student and share their link. On the student's phone, open the link and set the Sa.
+   then add a student and send them their link. Tap Start next to their name when it's time. On the
+   student's phone, open the link, set the Sa and tap Join class.
 
-You can check how a voice sounds shifted without any of this: use "Hear your voice shifted" on the
-home screen.
+You can check how a voice sounds shifted without any of this: tap your picture at the top of the home
+screen, then "Hear your voice shifted".
 
 ## Privacy
 
@@ -28,7 +29,7 @@ home screen.
   every class. Names go inside the encrypted messages. LiveKit still sees the IP address and phone
   model of each side, and when a class happened.
 - **The link is the key to the room.** Anyone who has it can join, so each student gets their own and
-  should not forward it. If one gets out, pick More, then "Make a new link" next to that student.
+  should not forward it. If one gets out, tap that student and pick "Make a new link".
 - **Two people only.** A second student who opens the same link is turned away, and the teacher sees
   the name they gave. That relies on them using this app, so it stops mistakes, not a determined
   attacker who already has the link.
@@ -53,7 +54,7 @@ the teacher's Sa, so the teacher's phone has nothing to do.
 | `data/ClassLink.kt` | Makes and reads class links. |
 | `data/History.kt` | Past classes, saved on the phone. |
 | `data/ClassRecord.kt` | One past class, and how its times, totals and messages read. |
-| `ui/` | The screens. |
+| `ui/` | The screens, in Google's Material 3 style. `ShiftWave.kt` draws the shift as a wave. |
 | `docs/index.html` | The page a class link opens. |
 
 The two phones send each other small encrypted messages on the `shruti` topic: `hello` (my name, role
@@ -89,5 +90,7 @@ emulator" and press Run workflow.
 
 ## Credits
 
-[LiveKit Android SDK](https://github.com/livekit/client-sdk-android) (Apache 2.0) and
-[Material Icons](https://github.com/google/material-design-icons) (Apache 2.0).
+[LiveKit Android SDK](https://github.com/livekit/client-sdk-android) (Apache 2.0),
+[Material Symbols](https://github.com/google/material-design-icons) (Apache 2.0) and
+[Google Sans Flex](https://github.com/googlefonts/googlesans-flex) (Open Font License 1.1). This app is
+not made by or connected with Google.

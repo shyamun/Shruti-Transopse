@@ -2,9 +2,6 @@ package app.shruticall.call
 
 import android.content.Context
 import android.content.Intent
-import android.media.AudioDeviceCallback
-import android.media.AudioDeviceInfo
-import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Log
@@ -22,6 +19,7 @@ import app.shruticall.data.Student
 import app.shruticall.data.shiftFor
 import app.shruticall.widget.ShiftWidget
 import io.livekit.android.AudioOptions
+import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
@@ -41,6 +39,7 @@ import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.participant.VideoTrackPublishDefaults
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalVideoTrackOptions
+import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
@@ -106,12 +105,21 @@ object CallManager {
         val startedAt: Long = 0,
         val localVideo: VideoTrack? = null,
         val remoteVideo: VideoTrack? = null,
+        /** The other person has switched their microphone off. */
+        val otherMuted: Boolean = false,
+        /** Sound is coming from the other person right now. */
+        val otherSinging: Boolean = false,
+        /** On the teacher's phone: the link to this class, to send again if the student doesn't show up. */
+        val link: ClassLink? = null,
         /** A third person who opened this class link during the call. */
         val visitor: String? = null,
         /** They are still here, and can hear everything. */
         val visitorHere: Boolean = false,
-        /** Someone is connected without the class key, so they can't hear, see or read anything. */
-        val lockedOut: Boolean = false,
+        /**
+         * Someone is connected who hasn't said hello. This app always does if it has the class key, so
+         * most likely they don't have it, and then they can't hear, see or read anything.
+         */
+        val unknownHere: Boolean = false,
         /** What the teacher wrote about this class. Both phones keep it in their history. */
         val note: String = "",
         /** Why the last call ended, if it needs saying. */
@@ -168,6 +176,8 @@ object CallManager {
     private var classCode = ""
     private var record: Deferred<ClassRecord>? = null
     private var recordJob: Job? = null
+    private var stopWatchingEarphones: () -> Unit = {}
+    private var onScreen = true
     private var cameraPaused = false
     private val cameraChange = Mutex()
     private var incoming = ShiftProcessor("incoming voice")
@@ -196,9 +206,10 @@ object CallManager {
             otherOctave = store.otherOctave,
             earphones = earphones,
             startedWithEarphones = earphones != Earphones.NONE,
+            link = link.takeIf { role == Role.TEACHER },
         )
         ContextCompat.startForegroundService(appContext, Intent(appContext, CallService::class.java))
-        audioManager(appContext).registerAudioDeviceCallback(deviceWatcher, null)
+        stopWatchingEarphones = Earphones.watch(appContext) { now -> current.update { it.copy(earphones = now) } }
         callJob = scope.launch {
             try {
                 connect(appContext, link, profile, earphones)
@@ -231,7 +242,9 @@ object CallManager {
         room = newRoom
         applyShift()
         launch { newRoom.events.collect { onEvent(it) } }
-        newRoom.connect(pass.serverUrl, pass.participantToken)
+        // With one connection for both ways, the other person's first picture can get here before the phone is
+        // set up to unlock it, and a decoder fed scrambled data stays blank. With two, LiveKit waits for the phone.
+        newRoom.connect(pass.serverUrl, pass.participantToken, ConnectOptions(singlePeerConnection = false))
         check(newRoom.e2eeManager?.enabled == true) { "The call is not encrypted" }
         newRoom.localParticipant.startMicrophone()
         onPeopleChanged()
@@ -261,7 +274,9 @@ object CallManager {
         return LiveKit.create(
             appContext = context,
             options = RoomOptions(
-                adaptiveStream = true,
+                // It pauses a camera that nothing shows yet. Pausing makes WebRTC rebuild its receiver, and if
+                // the first packets land just then, the picture stays blank for good. See [watchOther] instead.
+                adaptiveStream = false,
                 dynacast = true,
                 // Call clean-up is made for speech. It treats a held Sa or a tanpura as noise and
                 // pumps the volume up and down, so only echo removal stays, and only when needed.
@@ -315,7 +330,8 @@ object CallManager {
         cameraPaused = false
         incoming.active = false
         outgoing.active = false
-        app?.let { audioManager(it).unregisterAudioDeviceCallback(deviceWatcher) }
+        stopWatchingEarphones()
+        stopWatchingEarphones = {}
         current.value = State(message = message)
         app?.let(ShiftWidget::refresh)
         if (old != null) {
@@ -351,7 +367,11 @@ object CallManager {
             }
             is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
             is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted,
-            -> refreshRemoteVideo()
+            -> refreshOther()
+            is RoomEvent.ActiveSpeakersChanged -> {
+                val singing = event.speakers.any { it.identity != null && it.identity == other }
+                current.update { it.copy(otherSinging = singing) }
+            }
             // Anyone LiveKit lets in can send a message, but only someone with the class key can encrypt it.
             is RoomEvent.DataReceived -> if (event.topic == TOPIC && event.encryptionType == LivekitModels.Encryption.Type.GCM) {
                 onMessage(Participant.Identity(event.participantIdentity), event.data)
@@ -372,7 +392,7 @@ object CallManager {
                 sayHello(isReply = false)
                 delay(HELLO_GAP_MS)
             }
-            current.update { it.copy(lockedOut = !allKnown()) }
+            current.update { it.copy(unknownHere = !allKnown()) }
         }
     }
 
@@ -424,9 +444,10 @@ object CallManager {
                 startedAt = if (person == null) 0 else if (it.startedAt == 0L) SystemClock.elapsedRealtime() else it.startedAt,
                 originalWanted = person != null && it.originalWanted,
                 studentShift = if (person == null) 0 else it.studentShift,
+                otherSinging = person != null && it.otherSinging,
                 visitor = visitor?.name ?: it.visitor,
                 visitorHere = visitor != null,
-                lockedOut = it.lockedOut && !allKnown(),
+                unknownHere = it.unknownHere && !allKnown(),
             )
         }
         if (person != null) {
@@ -439,7 +460,7 @@ object CallManager {
             }
         }
         keepRecord(person)
-        refreshRemoteVideo()
+        refreshOther()
         applyShift()
     }
 
@@ -599,39 +620,43 @@ object CallManager {
         }
     }
 
-    /** Android stops the camera in the background, so switch it off cleanly. The sound carries on. */
-    fun pauseCamera() {
+    /** The app has left the screen. The sound carries on, but both pictures stop. */
+    fun screenHidden() {
+        onScreen = false
+        watchOther()
+        // Android stops the camera in the background, so switch it off cleanly.
         if (!current.value.cameraOn) return
         cameraPaused = true
         setCamera(false)
     }
 
-    fun resumeCamera() {
+    fun screenShown() {
+        onScreen = true
+        watchOther()
         if (!cameraPaused) return
         cameraPaused = false
         setCamera(true)
     }
 
-    private fun refreshRemoteVideo() {
-        val camera = other?.let { room?.remoteParticipants?.get(it) }?.getTrackPublication(Track.Source.CAMERA)
-        val track = camera?.takeIf { !it.muted }?.track as? VideoTrack
-        current.update { it.copy(remoteVideo = track) }
+    /** A camera uses far more data than the sound, so only receive one that is there to be seen. */
+    private fun watchOther() {
+        room?.remoteParticipants.orEmpty().forEach { (id, person) ->
+            val camera = person.getTrackPublication(Track.Source.CAMERA) as? RemoteTrackPublication ?: return@forEach
+            val wanted = onScreen && (other == null || other == id)
+            if (camera.isDesired != wanted) camera.setSubscribed(wanted)
+        }
+    }
+
+    /** Whether the other person's camera and microphone are on. */
+    private fun refreshOther() {
+        watchOther()
+        val person = other?.let { room?.remoteParticipants?.get(it) }
+        val camera = person?.getTrackPublication(Track.Source.CAMERA)?.takeIf { !it.muted }
+        val microphone = person?.getTrackPublication(Track.Source.MICROPHONE)
+        current.update { it.copy(remoteVideo = camera?.track as? VideoTrack, otherMuted = microphone?.muted == true) }
     }
 
     fun prepareVideoView(view: TextureViewRenderer) {
         room?.initVideoRenderer(view)
     }
-
-    private val deviceWatcher = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = check()
-
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = check()
-
-        private fun check() {
-            val context = app ?: return
-            current.update { it.copy(earphones = Earphones.connected(context)) }
-        }
-    }
-
-    private fun audioManager(context: Context) = context.getSystemService(AudioManager::class.java)
 }

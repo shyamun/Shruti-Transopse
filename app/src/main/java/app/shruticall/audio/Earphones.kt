@@ -1,6 +1,7 @@
 package app.shruticall.audio
 
 import android.content.Context
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -27,6 +28,18 @@ enum class Earphones {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && AudioDeviceInfo.TYPE_BLE_HEADSET in types -> BLUETOOTH
                 else -> NONE
             }
+        }
+
+        /** Tells [onChange] whenever something is plugged in or out, until the function it returns is called. */
+        fun watch(context: Context, onChange: (Earphones) -> Unit): () -> Unit {
+            val audio = context.getSystemService(AudioManager::class.java)
+            val watcher = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = onChange(connected(context))
+
+                override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = onChange(connected(context))
+            }
+            audio.registerAudioDeviceCallback(watcher, null)
+            return { audio.unregisterAudioDeviceCallback(watcher) }
         }
 
         private val WIRED_TYPES = setOf(
