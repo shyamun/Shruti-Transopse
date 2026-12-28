@@ -34,7 +34,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -199,6 +201,7 @@ private fun ShiftPanel(state: CallManager.State) {
                 if (state.originalWanted) {
                     Text("Your teacher is listening to your real voice.", color = Stage.Quiet)
                 }
+                if (state.note.isNotEmpty()) ClassNote("From your teacher", state.note)
             } else {
                 val sa = state.otherSa
                 Text(
@@ -211,8 +214,31 @@ private fun ShiftPanel(state: CallManager.State) {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 SwitchRow("Hear their real voice", state.originalWanted, enabled = sa != null) { CallManager.askForOriginal(it) }
+                if (state.note.isNotEmpty()) ClassNote("Your note", state.note)
+                if (state.phase == CallManager.Phase.IN_CLASS) {
+                    var writing by rememberSaveable { mutableStateOf(false) }
+                    TextButton(onClick = { writing = true }, contentPadding = PaddingValues(0.dp)) {
+                        Text(if (state.note.isEmpty()) "Write a class note" else "Change the note", color = Stage.Text)
+                    }
+                    if (writing) {
+                        NoteDialog(
+                            current = state.note,
+                            hint = "Your student sees it straight away, and it stays in both class histories.",
+                            onSave = CallManager::writeNote,
+                            onClose = { writing = false },
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ClassNote(label: String, note: String) {
+    Column {
+        Text(label, color = Stage.Quiet, style = MaterialTheme.typography.bodyMedium)
+        Text(note, style = MaterialTheme.typography.bodyLarge)
     }
 }
 

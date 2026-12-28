@@ -32,8 +32,9 @@ home screen.
 - **Two people only.** A second student who opens the same link is turned away, and the teacher sees
   the name they gave. That relies on them using this app, so it stops mistakes, not a determined
   attacker who already has the link.
-- **Nothing is recorded by the app**, and what it remembers stays on the phone. It cannot stop the
-  other person from recording their own screen.
+- **No sound or video is recorded.** The app remembers when each class was, both shrutis and the
+  teacher's note, and that stays on the two phones. It cannot stop the other person from recording
+  their own screen.
 
 ## How it works
 
@@ -50,12 +51,18 @@ the teacher's Sa, so the teacher's phone has nothing to do.
 | `widget/ShiftWidget.kt` | The home screen switch. |
 | `data/Shruti.kt` | Where each Sa sits, and the gap between two of them. |
 | `data/ClassLink.kt` | Makes and reads class links. |
+| `data/History.kt` | Past classes, saved on the phone. |
+| `data/ClassRecord.kt` | One past class, and how its times, totals and messages read. |
 | `ui/` | The screens. |
 | `docs/index.html` | The page a class link opens. |
 
 The two phones send each other small encrypted messages on the `shruti` topic: `hello` (my name, role
-and Sa), `shift` (how far the student's phone is shifting) and `original` (the teacher wants the real
-voice). Messages that are not encrypted with the class key are ignored.
+and Sa), `shift` (how far the student's phone is shifting), `original` (the teacher wants the real
+voice) and `note` (what the teacher wrote about the class). Messages that are not encrypted with the
+class key are ignored.
+
+Each phone writes a class into its own history while both people are in it. A class that drops and
+comes back within 15 minutes stays one class.
 
 The shift is one fixed ratio. Nothing is snapped to a note, so gamakas survive and wrong notes stay
 wrong. It adds about 28 ms.

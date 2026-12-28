@@ -12,10 +12,13 @@ import androidx.core.content.ContextCompat
 import app.shruticall.audio.Earphones
 import app.shruticall.audio.ShiftProcessor
 import app.shruticall.data.ClassLink
+import app.shruticall.data.ClassRecord
+import app.shruticall.data.History
 import app.shruticall.data.Profile
 import app.shruticall.data.Role
 import app.shruticall.data.Shruti
 import app.shruticall.data.Store
+import app.shruticall.data.Student
 import app.shruticall.data.shiftFor
 import app.shruticall.widget.ShiftWidget
 import io.livekit.android.AudioOptions
@@ -42,10 +45,13 @@ import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +61,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import livekit.LivekitModels
 import org.json.JSONObject
 import java.io.IOException
@@ -105,6 +112,8 @@ object CallManager {
         val visitorHere: Boolean = false,
         /** Someone is connected without the class key, so they can't hear, see or read anything. */
         val lockedOut: Boolean = false,
+        /** What the teacher wrote about this class. Both phones keep it in their history. */
+        val note: String = "",
         /** Why the last call ended, if it needs saying. */
         val message: String? = null,
     ) {
@@ -127,12 +136,21 @@ object CallManager {
     private const val HELLO_GAP_MS = 2_000L
     private const val HELLO_TRIES = 6
 
+    /** How often the history is told that the class is still on. A phone that dies loses no more than this. */
+    private const val RECORD_GAP_MS = 15_000L
+
+    const val NOTE_LIMIT = 1000
+
     /** Someone else in the class. Being able to send a hello shows that their phone has the key. */
     private data class Person(val name: String, val role: Role, val sa: Shruti)
 
     private val byArrival = compareBy<Participant>({ it.joinedAt }, { it.identity?.value })
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** A full phone must not end a class just because the history can't be saved. */
+    private val historyTrouble = CoroutineExceptionHandler { _, e -> Log.w(TAG, "Class history not saved", e) }
+
     private val current = MutableStateFlow(State())
     val state: StateFlow<State> = current.asStateFlow()
 
@@ -146,6 +164,10 @@ object CallManager {
     private var callJob: Job? = null
     private var helloJob: Job? = null
     private var aloneJob: Job? = null
+    private var student: Student? = null
+    private var classCode = ""
+    private var record: Deferred<ClassRecord>? = null
+    private var recordJob: Job? = null
     private var cameraPaused = false
     private val cameraChange = Mutex()
     private var incoming = ShiftProcessor("incoming voice")
@@ -154,7 +176,7 @@ object CallManager {
     // ---- joining and leaving ----
 
     /** Call only with the microphone permission granted and the app on screen. */
-    fun join(context: Context, link: ClassLink, role: Role, studentName: String? = null) {
+    fun join(context: Context, link: ClassLink, role: Role, student: Student? = null) {
         if (current.value.phase != Phase.IDLE) return
         val appContext = context.applicationContext
         val store = Store(appContext)
@@ -162,12 +184,14 @@ object CallManager {
         val earphones = Earphones.connected(appContext)
         app = appContext
         me = profile
+        this.student = student
+        classCode = link.code
         current.value = State(
             phase = Phase.CONNECTING,
             role = role,
             mySa = profile.sa,
             otherSa = if (role == Role.STUDENT) link.teacherSa else null,
-            otherName = if (role == Role.STUDENT) link.teacher else studentName,
+            otherName = if (role == Role.STUDENT) link.teacher else student?.name,
             shiftOn = store.shiftOn,
             otherOctave = store.otherOctave,
             earphones = earphones,
@@ -285,6 +309,9 @@ object CallManager {
         helloJob?.cancel()
         aloneJob?.cancel()
         aloneJob = null
+        recordJob?.cancel()
+        recordJob = null
+        record = null
         cameraPaused = false
         incoming.active = false
         outgoing.active = false
@@ -405,8 +432,61 @@ object CallManager {
                 end("Left the class because nobody else was there for 10 minutes.")
             }
         }
+        keepRecord(person)
         refreshRemoteVideo()
         applyShift()
+    }
+
+    /** Writes the class into the history for as long as both people are here. */
+    private fun keepRecord(person: Person?) {
+        if (person == null) {
+            recordJob?.cancel()
+            recordJob = null
+            return
+        }
+        if (recordJob != null) return
+        val history = History.of(app ?: return)
+        val now = current.value
+        val key = student?.id ?: classCode
+        val name = student?.name ?: person.name
+        val begun = scope.async(Dispatchers.IO) { history.begin(key, now.role, name, now.mySa, person.sa) }
+        record = begun
+        recordJob = scope.launch(historyTrouble) {
+            val started = begun.await()
+            if (started.note.isNotEmpty() && current.value.note.isEmpty()) {
+                current.update { it.copy(note = started.note) }
+                sendNote()
+            }
+            withContext(Dispatchers.IO) {
+                try {
+                    while (true) {
+                        history.extend(started.id)
+                        delay(RECORD_GAP_MS)
+                    }
+                } finally {
+                    history.extend(started.id)
+                }
+            }
+        }
+    }
+
+    /** The teacher's note about what was taught and what to practise. The student's phone gets it straight away. */
+    fun writeNote(text: String) {
+        keepNote(text)
+        sendNote()
+    }
+
+    private fun keepNote(text: String) {
+        val history = History.of(app ?: return)
+        val begun = record ?: return
+        val note = text.trim().take(NOTE_LIMIT)
+        current.update { it.copy(note = note) }
+        scope.launch(Dispatchers.IO + historyTrouble) { history.setNote(begun.await().id, note) }
+    }
+
+    private fun sendNote() {
+        val now = current.value
+        if (now.role == Role.TEACHER) send(JSONObject().put("type", "note").put("text", now.note))
     }
 
     private fun onMessage(from: Participant.Identity, data: ByteArray) {
@@ -421,6 +501,7 @@ object CallManager {
                 )
                 if (!message.optBoolean("reply")) sayHello(isReply = true)
                 onPeopleChanged()
+                if (current.value.note.isNotEmpty()) sendNote()
             }
             "original" -> if (role == Role.STUDENT && from == other) {
                 current.update { it.copy(originalWanted = message.optBoolean("on")) }
@@ -429,6 +510,7 @@ object CallManager {
             "shift" -> if (role == Role.TEACHER && from == other) {
                 current.update { it.copy(studentShift = message.optInt("semitones")) }
             }
+            "note" -> if (role == Role.STUDENT && from == other) keepNote(message.optString("text"))
         }
     }
 

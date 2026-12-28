@@ -549,6 +549,8 @@ async def in_the_background(teacher):
     check("coming back shows the call again", await run(find, r"\+7"))
     await run(tap, "Leave")
     check("leaving goes home", await run(find, "Lakshmi's class"))
+    check("and the class is in the history", await run(find, r"\w+ \d+ \w+ with Lakshmi, .* to .* \(\d+ min\)", 10))
+    await run(photo, "9-student-home-after")
     await asyncio.sleep(3)
     check("the teacher sees the student leave", not teacher.app())
     check("nothing keeps running", "CallService" not in await run(shell, f"dumpsys activity services {APP}"))
@@ -593,6 +595,12 @@ async def joining_again(teacher):
 def saved_students(app=APP):
     saved = ET.fromstring(shell(f"cat /data/data/{app}/shared_prefs/shruti-call.xml"))
     return json.loads(saved.find("string[@name='students']").text)
+
+
+def past_classes(app=APP):
+    """What the app's class history holds, newest first. Reads a copy, to leave the app's own file alone."""
+    shell(f"rm -f /data/local/tmp/history.db*; cp /data/data/{app}/databases/history.db* /data/local/tmp/")
+    return json.loads(shell("sqlite3 -json /data/local/tmp/history.db 'SELECT * FROM classes ORDER BY started DESC'") or "[]")
 
 
 async def set_up_teacher(student):
@@ -643,6 +651,15 @@ async def both_apps():
         await asyncio.sleep(2)
         got = pitch(await run(hear_speaker))
         check("the teacher's app plays the student's G as C", near(got, C3), f"wanted {C3} Hz, heard {got and round(got, 1)}")
+    await run(tap, "Write a class note")
+    await run(type_into, "What to practise", "Sarali%s1%sto%s5")
+    await run(photo, "18-writing-a-note")
+    await run(tap, "Save")
+    check("the teacher sees the note", await run(find, "Sarali 1 to 5", 10))
+    await open_app()
+    check("and so does the student", await run(find, "Sarali 1 to 5", 10))
+    await run(photo, "18-note-arrived")
+    await open_app(TEACHER_APP)
     await run(tap, "Leave")
     await open_app()
     check("the student sees the teacher leave", await run(find, "Waiting for your teacher", 20))
@@ -659,8 +676,28 @@ async def both_apps():
         await asyncio.sleep(2)
         got = pitch(await run(hear_speaker))
         check("the student's app plays the teacher's C as G", near(got, G3), f"wanted {G3} Hz, heard {got and round(got, 1)}")
-    await run(tap, "Leave")
+    await asyncio.sleep(16)
+    await run(shell, f"am force-stop {APP}")  # as if the student's phone had died
+    died = int(await run(shell, "date +%s000"))
+    student = (await run(past_classes))[0]
+    check("a phone that dies still has the class", 0 <= died - student["ended"] < 20_000, f"{(died - student['ended']) / 1000} s lost")
+    check("with the teacher's note", student["name"] == "Lakshmi" and student["note"] == "Sarali 1 to 5", student)
+
+    await open_app(TEACHER_APP)
+    await run(tap, "Leave", 40)
+    teacher = await run(past_classes, TEACHER_APP)
+    check("a short break doesn't split the class in two", len(teacher) == 1 and teacher[0]["ended"] - teacher[0]["started"] > 60_000, teacher)
+    await run(tap, "See all classes", 25, True)
+    check("the teacher's history shows it", await run(find, r"1 class, \d+ min") and await run(find, "Sarali 1 to 5", 5))
+    await run(photo, "19-teacher-history")
+    await run(tap, "Share month")
+    check("a month can be shared", await run(find, r"All my classes, \w+ 20\d\d.*Ananya.*Total: 1 class, \d+ min.*", 15))
+    await run(photo, "19-share-month")
+    await run(shell, "input keyevent KEYCODE_BACK")
+    await run(shell, "input keyevent KEYCODE_BACK")
+    check("back returns to the students", await run(find, "Your students", 10))
     await run(shell, f"am force-stop {TEACHER_APP}")
+    await open_app()
 
 
 async def teacher_side():
@@ -707,6 +744,8 @@ async def teacher_side():
     second = (await run(saved_students))[0]
     fresh = second["name"] == "Rohan" and second["code"] != first["code"] and second["key"] != first["key"]
     check("a new link changes both the room and the key", fresh)
+    check("and keeps the student's history", await run(find, r"Last class \w+ \d+ \w+, .*", 10))
+    await run(photo, "17-teacher-home-after")
 
 
 async def try_the_shift():

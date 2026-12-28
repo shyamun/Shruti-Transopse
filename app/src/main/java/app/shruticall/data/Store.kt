@@ -10,7 +10,15 @@ enum class Role { TEACHER, STUDENT }
 data class Profile(val id: String, val name: String, val role: Role, val sa: Shruti)
 
 /** One of a teacher's students. Each keeps the same link from class to class, until the teacher makes a new one. */
-data class Student(val name: String, val code: String = ClassLink.newCode(), val key: String = ClassLink.newKey())
+data class Student(
+    val name: String,
+    val code: String = ClassLink.newCode(),
+    val key: String = ClassLink.newKey(),
+    /** Stays the same when the link changes, so that the class history does too. */
+    val id: String = code,
+) {
+    fun withNewLink() = Student(name, id = id)
+}
 
 /** Everything the app remembers. It all stays on this phone. */
 class Store(context: Context) {
@@ -41,7 +49,8 @@ class Store(context: Context) {
         get() {
             val saved = JSONArray(prefs.getString("students", "[]")).let { list -> List(list.length(), list::getJSONObject) }
             val students = saved.map {
-                if (it.has("key")) Student(it.getString("name"), it.getString("code"), it.getString("key")) else Student(it.getString("name"))
+                val code = it.getString("code")
+                if (it.has("key")) Student(it.getString("name"), code, it.getString("key"), it.optString("id", code)) else Student(it.getString("name"))
             }
             // The first test version had no keys. Its students get a new link, which must then stay the same.
             if (saved.any { !it.has("key") }) this.students = students
@@ -49,7 +58,7 @@ class Store(context: Context) {
         }
         set(value) {
             val list = JSONArray()
-            value.forEach { list.put(JSONObject().put("name", it.name).put("code", it.code).put("key", it.key)) }
+            value.forEach { list.put(JSONObject().put("name", it.name).put("code", it.code).put("key", it.key).put("id", it.id)) }
             prefs.edit().putString("students", list.toString()).apply()
         }
 

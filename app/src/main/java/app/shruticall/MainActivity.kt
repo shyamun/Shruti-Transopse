@@ -18,7 +18,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,13 +29,19 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shruticall.call.CallManager
 import app.shruticall.data.ClassLink
+import app.shruticall.data.ClassRecord
+import app.shruticall.data.History
 import app.shruticall.data.Profile
 import app.shruticall.data.Role
 import app.shruticall.data.Store
 import app.shruticall.ui.CallScreen
+import app.shruticall.ui.HistoryScreen
 import app.shruticall.ui.HomeScreen
 import app.shruticall.ui.ProfileScreen
 import app.shruticall.ui.ShrutiTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -92,6 +100,14 @@ private fun App(store: Store, lastClass: ClassLink?, onLink: (ClassLink) -> Unit
     val context = LocalContext.current
     val known = profile
 
+    val history = remember { History.of(context) }
+    val changes by history.changes.collectAsStateWithLifecycle()
+    val records by produceState(emptyList<ClassRecord>(), changes) { value = withContext(Dispatchers.IO) { history.all() } }
+    // Whose past classes are open: a student's ID, or "" for everyone's.
+    var historyOf by rememberSaveable { mutableStateOf<String?>(null) }
+    val classes = records.filter { it.role == known?.role }
+    val scope = rememberCoroutineScope()
+
     when {
         call.phase != CallManager.Phase.IDLE -> CallScreen(
             state = call,
@@ -104,19 +120,29 @@ private fun App(store: Store, lastClass: ClassLink?, onLink: (ClassLink) -> Unit
             profile = store.profile
             editing = false
         }
+        historyOf != null -> HistoryScreen(
+            student = store.students.find { it.id == historyOf },
+            role = known.role,
+            classes = classes.filter { historyOf == "" || it.key == historyOf },
+            onNote = { record, note -> scope.launch(Dispatchers.IO) { history.setNote(record.id, note) } },
+            onDelete = { record -> scope.launch(Dispatchers.IO) { history.delete(record.id) } },
+            onBack = { historyOf = null },
+        )
         else -> HomeScreen(
             store = store,
             profile = known,
             lastClass = lastClass,
+            classes = classes,
             message = call.message,
             onDismissMessage = CallManager::clearMessage,
             onEditProfile = { editing = true },
             onLinkPasted = onLink,
-            onJoin = { link, role, studentName ->
+            onJoin = { link, role, student ->
                 withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) {
-                    CallManager.join(context, link, role, studentName)
+                    CallManager.join(context, link, role, student)
                 }
             },
+            onHistory = { historyOf = it?.id.orEmpty() },
             withMicrophone = { action ->
                 withPermissions(listOf(Manifest.permission.RECORD_AUDIO), Manifest.permission.RECORD_AUDIO, action)
             },
