@@ -69,6 +69,7 @@ fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
                 }
             }
             Spacer(Modifier.weight(1f))
+            VisitorWarning(state)
             EchoWarning(state)
             ShiftPanel(state)
             Spacer(Modifier.padding(12.dp))
@@ -95,6 +96,7 @@ private fun Title(state: CallManager.State, modifier: Modifier) {
             else -> classTime(state.startedAt)
         }
         Text(status, color = Stage.Quiet, style = MaterialTheme.typography.bodyLarge)
+        Text("End-to-end encrypted", color = Stage.Quiet, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -113,15 +115,37 @@ private fun classTime(startedAt: Long): String {
     return if (hours > 0) "$hours:$rest" else rest
 }
 
+/** A class is for two people, so they should know straight away about anyone else. */
+@Composable
+private fun VisitorWarning(state: CallManager.State) {
+    val teaching = state.role == Role.TEACHER
+    when {
+        state.visitorHere -> Warning(
+            "${state.visitor} is also in this class and can hear you. If you don't know them, " +
+                if (teaching) "leave and make a new link for your student." else "leave and tell your teacher.",
+            color = Stage.Leave,
+        )
+        state.visitor != null -> Warning(
+            "${state.visitor} opened this class link too. " +
+                if (teaching) "To keep them out, make a new link for your student after class." else "Ask your teacher for a new one to keep them out.",
+        )
+        state.lockedOut -> Warning(
+            "Someone is connected without the class link, so they can't hear or see you." +
+                if (state.phase == CallManager.Phase.WAITING) " If it's your ${if (teaching) "student" else "teacher"}, ask them to open the newest link again." else "",
+        )
+    }
+}
+
 @Composable
 private fun EchoWarning(state: CallManager.State) {
     if (!state.startedWithEarphones || state.earphones != Earphones.NONE) return
-    Surface(color = Stage.Card, contentColor = Stage.Text, shape = RoundedCornerShape(12.dp)) {
-        Text(
-            "Earphones came out, so the other person may hear an echo. Plug them back in, or leave and join again.",
-            Modifier.padding(14.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+    Warning("Earphones came out, so the other person may hear an echo. Plug them back in, or leave and join again.")
+}
+
+@Composable
+private fun Warning(text: String, color: Color = Stage.Card) {
+    Surface(color = color, contentColor = Stage.Text, shape = RoundedCornerShape(12.dp)) {
+        Text(text, Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
     }
     Spacer(Modifier.padding(6.dp))
 }

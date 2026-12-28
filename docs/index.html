@@ -41,7 +41,8 @@
   const details = location.hash.slice(1);
   const parts = new URLSearchParams(details);
   const el = id => document.getElementById(id);
-  const valid = /^[a-z0-9-]{6,40}$/.test(parts.get('c') || '') && /^[A-Za-z0-9_-]{3,100}$/.test(parts.get('s') || '');
+  const has = (name, shape) => shape.test(parts.get(name) || '');
+  const valid = has('r', /^[a-z0-9-]{6,40}$/) && has('k', /^[A-Za-z0-9]{22}$/) && has('s', /^[A-Za-z0-9_-]{3,100}$/);
   const iphone = /iPhone|iPad/.test(navigator.userAgent);
   const teacher = (parts.get('t') || '').trim().slice(0, 40);
 

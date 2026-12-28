@@ -3,6 +3,7 @@ package app.shruticall.ui
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -113,6 +116,8 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
     var editingServer by remember { mutableStateOf(store.server.isEmpty()) }
     var students by remember { mutableStateOf(store.students) }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<Student?>(null) }
+    var renewing by remember { mutableStateOf<Student?>(null) }
     var removing by remember { mutableStateOf<Student?>(null) }
     val context = LocalContext.current
 
@@ -125,7 +130,7 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
         return
     }
 
-    fun linkFor(student: Student) = ClassLink(student.code, server, profile.name, profile.sa)
+    fun linkFor(student: Student) = ClassLink(student.code, student.key, server, profile.name, profile.sa)
 
     fun save(list: List<Student>) {
         store.students = list
@@ -134,7 +139,9 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
 
     Panel {
         PanelTitle("Your students")
-        if (students.isEmpty()) Note("Add a student to get a class link for them. The same link works for every class.")
+        if (students.isEmpty()) {
+            Note("Add a student to get a class link for them. It works for every class, and anyone who has it can join.")
+        }
         students.forEachIndexed { i, student ->
             if (i > 0) HorizontalDivider()
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -146,7 +153,19 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    TextButton(onClick = { removing = student }) { Text("Remove") }
+                    Box {
+                        TextButton(onClick = { menuFor = student }) { Text("More") }
+                        DropdownMenu(expanded = menuFor == student, onDismissRequest = { menuFor = null }) {
+                            DropdownMenuItem(text = { Text("Make a new link") }, onClick = {
+                                menuFor = null
+                                renewing = student
+                            })
+                            DropdownMenuItem(text = { Text("Remove") }, onClick = {
+                                menuFor = null
+                                removing = student
+                            })
+                        }
+                    }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { onJoin(linkFor(student), Role.TEACHER, student.name) }, modifier = Modifier.weight(1f)) {
@@ -167,26 +186,46 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
     if (adding) {
         AddStudent(
             onAdd = {
-                save(students + Student(it, ClassLink.newCode()))
+                save(students + Student(it))
                 adding = false
             },
             onCancel = { adding = false },
         )
     }
-    removing?.let { student ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove ${student.name}?") },
-            text = { Text("Their class link will stop being yours to start. You can add them again with a new link.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    save(students - student)
-                    removing = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+    renewing?.let { student ->
+        Confirm(
+            title = "Make a new link for ${student.name}?",
+            text = "Use this if someone else got the link. The old one stops working, so send ${student.name} the new one.",
+            action = "Make new link",
+            onConfirm = { save(students.map { if (it == student) Student(it.name) else it }) },
+            onClose = { renewing = null },
         )
     }
+    removing?.let { student ->
+        Confirm(
+            title = "Remove ${student.name}?",
+            text = "Their class link stops working. You can add them again with a new link.",
+            action = "Remove",
+            onConfirm = { save(students - student) },
+            onClose = { removing = null },
+        )
+    }
+}
+
+@Composable
+private fun Confirm(title: String, text: String, action: String, onConfirm: () -> Unit, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = {
+                onConfirm()
+                onClose()
+            }) { Text(action) }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
+    )
 }
 
 @Composable
@@ -230,7 +269,7 @@ private fun AddStudent(onAdd: (String) -> Unit, onCancel: () -> Unit) {
 }
 
 private fun share(context: Context, link: ClassLink) {
-    val text = "Join my music class: ${link.toUrl(BuildConfig.LINK_PAGE)}"
+    val text = "Join my music class. This link is only for you, so please don't forward it. ${link.toUrl(BuildConfig.LINK_PAGE)}"
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
     context.startActivity(Intent.createChooser(send, "Share class link"))
 }

@@ -69,6 +69,8 @@ android {
 
 dependencies {
     implementation("io.livekit:livekit-android:2.32.0")
+    // LiveKit brings this along itself, but the app has to see it to check that a message was encrypted.
+    compileOnly("com.google.protobuf:protobuf-javalite:3.25.9")
 
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))
     implementation("androidx.compose.ui:ui")

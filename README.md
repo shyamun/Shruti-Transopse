@@ -6,8 +6,9 @@ the teacher's Sa. Android only for now.
 
 ## Set up once
 
-1. **LiveKit.** In [LiveKit Cloud](https://cloud.livekit.io), make a free project. Open its
-   Settings, turn on **Development token server** and copy the token server ID.
+1. **LiveKit.** In [LiveKit Cloud](https://cloud.livekit.io), make a free project with Agent
+   observability switched off, since the app has no agents. Open its Settings, turn on
+   **Development token server** and copy the token server ID.
 2. **Class link page.** In this repo's Settings, open Pages, pick "Deploy from a branch", then
    `main` and `/docs`.
 3. **Install.** On an Android phone, download `shruti-call.apk` from the
@@ -17,6 +18,22 @@ the teacher's Sa. Android only for now.
 
 You can check how a voice sounds shifted without any of this: use "Hear your voice shifted" on the
 home screen.
+
+## Privacy
+
+- **Nobody in between can listen.** Sound, video and the app's own messages are encrypted on one phone
+  and only opened on the other. The key is in the class link, after the `#`, so it reaches neither
+  LiveKit nor GitHub.
+- **LiveKit is not told who anyone is.** Each phone joins with a random-looking ID that is different in
+  every class. Names go inside the encrypted messages. LiveKit still sees the IP address and phone
+  model of each side, and when a class happened.
+- **The link is the key to the room.** Anyone who has it can join, so each student gets their own and
+  should not forward it. If one gets out, pick More, then "Make a new link" next to that student.
+- **Two people only.** A second student who opens the same link is turned away, and the teacher sees
+  the name they gave. That relies on them using this app, so it stops mistakes, not a determined
+  attacker who already has the link.
+- **Nothing is recorded by the app**, and what it remembers stays on the phone. It cannot stop the
+  other person from recording their own screen.
 
 ## How it works
 
@@ -35,8 +52,9 @@ the teacher's Sa, so the teacher's phone has nothing to do.
 | `ui/` | The screens. |
 | `docs/index.html` | The page a class link opens. |
 
-The two phones send each other small messages on the `shruti` topic: `hello` (my Sa), `shift` (how
-far the student's phone is shifting) and `original` (the teacher wants the real voice).
+The two phones send each other small encrypted messages on the `shruti` topic: `hello` (my name, role
+and Sa), `shift` (how far the student's phone is shifting) and `original` (the teacher wants the real
+voice). Messages that are not encrypted with the class key are ignored.
 
 The shift is one fixed ratio. Nothing is snapped to a note, so gamakas survive and wrong notes stay
 wrong. It adds about 28 ms.
@@ -52,8 +70,9 @@ emulator" and press Run workflow.
 
 ## Before this goes beyond testing
 
-- **Token server.** The development token server lets anyone with a class link use your LiveKit
-  minutes. Replace it with your own before sharing the app widely.
+- **Token server.** The development token server gives an entry pass to anyone who asks. They can't
+  hear a class without its link, but someone who does have the link could slip in without showing up,
+  and anyone could use your LiveKit minutes. Replace it with your own before teaching real students.
 - **Minutes.** The free plan covers 5,000 participant-minutes a month, about 40 one-hour classes.
   The app leaves an empty class after 10 minutes to save them.
 - **Signing key.** `app/test-signing.jks` is public so that test builds install over each other. Make

@@ -23,7 +23,10 @@ import io.livekit.android.AudioOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
+import io.livekit.android.annotations.Beta
 import io.livekit.android.audio.AudioProcessorOptions
+import io.livekit.android.e2ee.BaseKeyProvider
+import io.livekit.android.e2ee.E2EEOptions
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
@@ -31,6 +34,8 @@ import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioPresets
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
+import io.livekit.android.room.participant.LocalParticipant
+import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.participant.VideoTrackPublishDefaults
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.LocalVideoTrackOptions
@@ -52,7 +57,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import livekit.LivekitModels
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * The one call the phone can be in.
@@ -60,6 +69,9 @@ import org.json.JSONObject
  * All shifting happens on the student's phone: the teacher's voice moves to the student's Sa on its
  * way in, and the student's voice moves to the teacher's Sa on its way out. So everything on the
  * network is in the teacher's Sa, and the teacher's phone has nothing to do.
+ *
+ * Everything is encrypted with the key in the class link before it leaves the phone. LiveKit passes
+ * it on without being able to hear, see or read it, and is never told anyone's name.
  *
  * It outlives the screen on purpose. [CallService] keeps the app running while a call is on, and the
  * screen, the notification and the widget all just follow [state].
@@ -90,6 +102,12 @@ object CallManager {
         val startedAt: Long = 0,
         val localVideo: VideoTrack? = null,
         val remoteVideo: VideoTrack? = null,
+        /** A third person who opened this class link during the call. */
+        val visitor: String? = null,
+        /** They are still here, and can hear everything. */
+        val visitorHere: Boolean = false,
+        /** Someone is connected without the class key, so they can't hear, see or read anything. */
+        val lockedOut: Boolean = false,
         /** Why the last call ended, if it needs saying. */
         val message: String? = null,
     ) {
@@ -108,15 +126,31 @@ object CallManager {
     /** An empty room still uses up LiveKit minutes, so don't sit in one for long. */
     private const val ALONE_LIMIT_MS = 10 * 60_000L
 
+    /** How often to say hello to someone who hasn't answered, and when to decide they can't. */
+    private const val HELLO_GAP_MS = 2_000L
+    private const val HELLO_TRIES = 6
+
+    /** Someone else in the class. Being able to send a hello shows that their phone has the key. */
+    private data class Person(val name: String, val role: Role, val sa: Shruti)
+
+    private val byArrival = compareBy<Participant>({ it.joinedAt }, { it.identity?.value })
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val current = MutableStateFlow(State())
     val state: StateFlow<State> = current.asStateFlow()
 
     private var app: Context? = null
+    private var me: Profile? = null
     private var room: Room? = null
+    private val people = mutableMapOf<Participant.Identity, Person>()
+
+    /** The teacher on a student's phone, the student on a teacher's. */
+    private var other: Participant.Identity? = null
     private var callJob: Job? = null
+    private var helloJob: Job? = null
     private var aloneJob: Job? = null
     private var cameraPaused = false
+    private val cameraChange = Mutex()
     private var incoming = ShiftProcessor("incoming voice")
     private var outgoing = ShiftProcessor("outgoing voice")
 
@@ -127,13 +161,14 @@ object CallManager {
         if (current.value.phase != Phase.IDLE) return
         val appContext = context.applicationContext
         val store = Store(appContext)
-        val me = store.profile ?: return
+        val profile = store.profile ?: return
         val earphones = Earphones.connected(appContext)
         app = appContext
+        me = profile
         current.value = State(
             phase = Phase.CONNECTING,
             role = role,
-            mySa = me.sa,
+            mySa = profile.sa,
             otherSa = if (role == Role.STUDENT) link.teacherSa else null,
             otherName = if (role == Role.STUDENT) link.teacher else studentName,
             shiftOn = store.shiftOn,
@@ -145,7 +180,7 @@ object CallManager {
         audioManager(appContext).registerAudioDeviceCallback(deviceWatcher, null)
         callJob = scope.launch {
             try {
-                connect(appContext, link, me, earphones)
+                connect(appContext, link, profile, earphones)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -167,18 +202,39 @@ object CallManager {
             .fetch(
                 TokenRequestOptions(
                     roomName = link.code,
-                    participantName = me.name,
-                    participantIdentity = me.id,
+                    // No name, and a different ID in every class.
+                    participantIdentity = UUID.nameUUIDFromBytes("${me.id} ${link.code}".toByteArray()).toString(),
                 ),
             )
             .getOrThrow()
         val newRoom = createRoom(context, earphones, shifts = current.value.role == Role.STUDENT)
+        // Without the 0, every scrap of sound from someone who has no key would be tried against 16 more keys.
+        newRoom.e2eeOptions = E2EEOptions(BaseKeyProvider(ratchetWindowSize = 0).apply { setSharedKey(link.key) })
         room = newRoom
         applyShift()
         launch { newRoom.events.collect { onEvent(it) } }
         newRoom.connect(pass.serverUrl, pass.participantToken)
-        newRoom.localParticipant.setMicrophoneEnabled(true)
+        check(newRoom.e2eeManager?.enabled == true) { "The call is not encrypted" }
+        newRoom.localParticipant.startMicrophone()
         onPeopleChanged()
+        greet()
+    }
+
+    // LiveKit sets up the encryption while it publishes, which can be a moment after sending starts.
+    // So publish silence first and no pictures at all, then let the real thing through.
+
+    private suspend fun LocalParticipant.startMicrophone() {
+        val microphone = getOrCreateDefaultAudioTrack()
+        microphone.prewarm()
+        microphone.enabled = false
+        check(publishAudioTrack(microphone)) { "The microphone could not be published" }
+        // They may have pressed Mute while the call was connecting.
+        if (current.value.micOn) microphone.enabled = true else setMicrophoneEnabled(false)
+    }
+
+    private suspend fun LocalParticipant.startCamera(): Boolean {
+        val published = getTrackPublication(Track.Source.CAMERA) != null || publishVideoTrack(getOrCreateDefaultVideoTrack())
+        return published && setCameraEnabled(true)
     }
 
     private fun createRoom(context: Context, earphones: Earphones, shifts: Boolean): Room {
@@ -229,8 +285,12 @@ object CallManager {
     private fun end(message: String?) {
         val old = room
         room = null
+        people.clear()
+        other = null
         callJob?.cancel()
+        helloJob?.cancel()
         aloneJob?.cancel()
+        aloneJob = null
         cameraPaused = false
         incoming.active = false
         outgoing.active = false
@@ -252,7 +312,10 @@ object CallManager {
 
     private fun onEvent(event: RoomEvent) {
         when (event) {
-            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected, is RoomEvent.Reconnected -> onPeopleChanged()
+            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected, is RoomEvent.Reconnected -> {
+                onPeopleChanged()
+                greet()
+            }
             is RoomEvent.Reconnecting -> current.update { it.copy(phase = Phase.RECONNECTING) }
             is RoomEvent.Disconnected -> if (event.reason != DisconnectReason.CLIENT_INITIATED) {
                 end(
@@ -266,56 +329,120 @@ object CallManager {
             is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
             is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted,
             -> refreshRemoteVideo()
-            is RoomEvent.DataReceived -> if (event.topic == TOPIC) onMessage(event.data)
+            // Anyone LiveKit lets in can send a message, but only someone with the class key can encrypt it.
+            is RoomEvent.DataReceived -> if (event.topic == TOPIC && event.encryptionType == LivekitModels.Encryption.Type.GCM) {
+                onMessage(Participant.Identity(event.participantIdentity), event.data)
+            }
             else -> Unit
         }
     }
 
+    /**
+     * Names and shrutis go only in encrypted messages. A phone that has just joined can miss one, so
+     * keep saying hello until everyone here has answered.
+     */
+    private fun greet() {
+        helloJob?.cancel()
+        helloJob = scope.launch {
+            repeat(HELLO_TRIES) {
+                if (allKnown()) return@launch
+                sayHello(isReply = false)
+                delay(HELLO_GAP_MS)
+            }
+            current.update { it.copy(lockedOut = !allKnown()) }
+        }
+    }
+
+    private fun allKnown(): Boolean = room?.remoteParticipants.orEmpty().keys.all(people::containsKey)
+
+    private fun sayHello(isReply: Boolean) {
+        val profile = me ?: return
+        send(
+            JSONObject()
+                .put("type", "hello")
+                .put("name", profile.name)
+                .put("role", current.value.role.name)
+                .put("sa", profile.sa.code)
+                .put("reply", isReply),
+        )
+    }
+
+    /** Works out who is who. A class is for one teacher and one student, so anyone else is a visitor. */
     private fun onPeopleChanged() {
         val live = room ?: return
-        val other = live.remoteParticipants.values.firstOrNull()
-        aloneJob?.cancel()
-        if (other == null) {
-            current.update { it.copy(phase = Phase.WAITING, startedAt = 0, originalWanted = false, studentShift = 0) }
+        val role = current.value.role
+        people.keys.retainAll(live.remoteParticipants.keys)
+        val here = live.remoteParticipants.values.filter { it.identity in people }.sortedWith(byArrival)
+
+        val inMyPlace = here.firstOrNull { people[it.identity]?.role == role }
+        if (inMyPlace != null && byArrival.compare(inMyPlace, live.localParticipant) < 0) {
+            end(
+                if (role == Role.TEACHER) {
+                    "This class is already open on another phone. Leave it there first."
+                } else {
+                    "Someone is already in this class with your link. If it isn't you on another phone, ask your teacher for a new link."
+                },
+            )
+            return
+        }
+
+        other = here.firstOrNull { people[it.identity]?.role != role }?.identity
+        val person = people[other]
+        val visitor = here.firstOrNull { it.identity != other }?.let { people[it.identity] }
+        current.update {
+            it.copy(
+                phase = if (person == null) Phase.WAITING else Phase.IN_CLASS,
+                otherName = person?.name ?: it.otherName,
+                otherSa = person?.sa ?: if (role == Role.STUDENT) it.otherSa else null,
+                startedAt = if (person == null) 0 else if (it.startedAt == 0L) SystemClock.elapsedRealtime() else it.startedAt,
+                originalWanted = person != null && it.originalWanted,
+                studentShift = if (person == null) 0 else it.studentShift,
+                visitor = visitor?.name ?: it.visitor,
+                visitorHere = visitor != null,
+                lockedOut = it.lockedOut && !allKnown(),
+            )
+        }
+        if (person != null) {
+            aloneJob?.cancel()
+            aloneJob = null
+        } else if (aloneJob == null) {
             aloneJob = scope.launch {
                 delay(ALONE_LIMIT_MS)
                 end("Left the class because nobody else was there for 10 minutes.")
             }
-        } else {
-            current.update {
-                it.copy(
-                    phase = Phase.IN_CLASS,
-                    otherName = other.name?.takeIf(String::isNotBlank) ?: it.otherName,
-                    startedAt = if (it.startedAt == 0L) SystemClock.elapsedRealtime() else it.startedAt,
-                )
-            }
-            send(JSONObject().put("type", "hello").put("sa", current.value.mySa.code))
         }
         refreshRemoteVideo()
         applyShift()
     }
 
-    private fun onMessage(data: ByteArray) {
+    private fun onMessage(from: Participant.Identity, data: ByteArray) {
         val message = runCatching { JSONObject(String(data, Charsets.UTF_8)) }.getOrNull() ?: return
         val role = current.value.role
         when (message.optString("type")) {
-            "hello" -> Shruti.fromCode(message.optInt("sa", -1))?.let { sa ->
-                current.update { it.copy(otherSa = sa) }
+            "hello" -> {
+                people[from] = Person(
+                    name = message.optString("name").trim().take(40).ifEmpty { "Someone" },
+                    role = Role.entries.find { it.name == message.optString("role") } ?: return,
+                    sa = Shruti.fromCode(message.optInt("sa", -1)) ?: return,
+                )
+                if (!message.optBoolean("reply")) sayHello(isReply = true)
+                onPeopleChanged()
             }
-            "original" -> if (role == Role.STUDENT) {
+            "original" -> if (role == Role.STUDENT && from == other) {
                 current.update { it.copy(originalWanted = message.optBoolean("on")) }
+                applyShift()
             }
-            "shift" -> if (role == Role.TEACHER) {
+            "shift" -> if (role == Role.TEACHER && from == other) {
                 current.update { it.copy(studentShift = message.optInt("semitones")) }
-                return // Nothing to change on this side, and answering would loop.
             }
-            else -> return
         }
-        applyShift()
     }
 
+    @OptIn(Beta::class)
     private fun send(message: JSONObject) {
         val live = room ?: return
+        val encryption = live.e2eeManager ?: return
+        encryption.dataChannelEncryptionEnabled = true // LiveKit leaves messages readable otherwise.
         scope.launch {
             live.localParticipant.publishData(message.toString().toByteArray(Charsets.UTF_8), topic = TOPIC)
                 .onFailure { Log.w(TAG, "Message not sent", it) }
@@ -360,10 +487,12 @@ object CallManager {
     // ---- microphone, camera, earphones ----
 
     fun toggleMic() {
-        val live = room ?: return
         val on = !current.value.micOn
         current.update { it.copy(micOn = on) }
-        scope.launch { live.localParticipant.setMicrophoneEnabled(on) }
+        // While the call is still connecting there is nothing to switch yet, and startMicrophone follows micOn.
+        val live = room?.localParticipant ?: return
+        if (live.getTrackPublication(Track.Source.MICROPHONE) == null) return
+        scope.launch { live.setMicrophoneEnabled(on) }
     }
 
     /** Call only with the camera permission granted. */
@@ -373,7 +502,12 @@ object CallManager {
         val live = room ?: return
         current.update { it.copy(cameraOn = on, localVideo = null) }
         scope.launch {
-            val worked = runCatching { live.localParticipant.setCameraEnabled(on) }.getOrDefault(false)
+            // One change at a time, so that switching off is never overtaken by a slow switch on.
+            val worked = cameraChange.withLock {
+                runCatching {
+                    if (on) live.localParticipant.startCamera() else live.localParticipant.setCameraEnabled(false)
+                }.getOrDefault(false)
+            }
             val track = if (on && worked) {
                 live.localParticipant.getTrackPublication(Track.Source.CAMERA)?.track as? VideoTrack
             } else {
@@ -397,7 +531,7 @@ object CallManager {
     }
 
     private fun refreshRemoteVideo() {
-        val camera = room?.remoteParticipants?.values?.firstOrNull()?.getTrackPublication(Track.Source.CAMERA)
+        val camera = other?.let { room?.remoteParticipants?.get(it) }?.getTrackPublication(Track.Source.CAMERA)
         val track = camera?.takeIf { !it.muted }?.track as? VideoTrack
         current.update { it.copy(remoteVideo = track) }
     }

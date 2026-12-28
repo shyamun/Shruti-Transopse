@@ -1,8 +1,9 @@
 """Uses the real app on an emulator, in a real LiveKit call, and checks what both people hear.
 
-This script plays the teacher (Sa on C). The app is the student (Sa on G). It sings into the
-emulator's microphone and listens to its speaker over the emulator's gRPC port. Results land in
-check-results/. The workflow in .github/workflows/check.yml sets it up.
+This script plays everyone else in the call: the teacher, a student, a second student who got hold of
+the link, and an eavesdropper who has no link. It sings into the emulator's microphone and listens to
+its speaker over the emulator's gRPC port. Results land in check-results/. The workflow in
+.github/workflows/check.yml sets it up.
 """
 import asyncio
 import json
@@ -20,10 +21,13 @@ from pathlib import Path
 
 import numpy as np
 from livekit import api, rtc
+from PIL import Image
 
 RATE = 48000
-C3, G3 = 130.81, 196.0
+C3, G3, A3 = 130.81, 196.0, 220.0
 ROOM = "chk-room-one"
+KEY = "Ab3dEf6hIj9kLm2nOp5qRs"
+ORANGE = (235, 120, 30)
 APP = "app.shruticall"
 HOST = subprocess.check_output(["hostname", "-I"], text=True).split()[0]
 OUT = Path("check-results")
@@ -38,19 +42,22 @@ def check(name, ok, detail=""):
 
 # ---- a stand-in for LiveKit's development token server ----
 
-def token(identity, name, room):
-    return (
-        api.AccessToken("devkey", "secret").with_identity(identity).with_name(name)
-        .with_grants(api.VideoGrants(room_join=True, room=room)).to_jwt()
-    )
+def token(identity, room):
+    grants = api.VideoGrants(room_join=True, room=room)
+    return api.AccessToken("devkey", "secret").with_identity(identity).with_grants(grants).to_jwt()
 
 
 class TokenServer(BaseHTTPRequestHandler):
+    asked = []  # everything the app has told it
+    wait = 0
+
     def do_POST(self):
         ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.asked.append(ask)
+        time.sleep(self.wait)
         body = json.dumps({
             "server_url": f"ws://{HOST}:7880",
-            "participant_token": token(ask["participant_identity"], ask["participant_name"], ask["room_name"]),
+            "participant_token": token(ask["participant_identity"], ask["room_name"]),
         }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -99,6 +106,18 @@ def pitch(x):
 
 def near(got, want):
     return got is not None and abs(1200 * np.log2(got / want)) < 25
+
+
+def clearness(x, hz):
+    """How much of the sound is a voice singing at hz: near 1 for the real thing, about 0.1 for noise."""
+    x = np.asarray(x[-RATE:], dtype=np.float64)
+    if len(x) < RATE or np.sqrt(np.mean(x ** 2)) < 0.003:
+        return 0.0
+    power = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    f = np.fft.rfftfreq(len(x), 1 / RATE)
+    band = (f > 60) & (f < 1500)
+    note = band & (np.abs(f - np.round(f / hz) * hz) < 6)
+    return float(power[note].sum() / power[band].sum())
 
 
 def emulator():
@@ -225,56 +244,106 @@ def type_into(label, text):
     time.sleep(0.8)
 
 
-# ---- the teacher ----
+# ---- the other people ----
 
-class Teacher:
-    def __init__(self):
-        self.room = rtc.Room()
-        self.messages = []
-        self.heard = np.zeros(0, np.float32)
+class Caller:
+    """Someone else in the call. With the class key they take part. Without it they can only try to listen in."""
+
+    everyone = set()
+
+    def __init__(self, name, role=None, sa=0, note=C3, key=KEY):
+        self.name, self.role, self.sa, self.key = name, role, sa, key
+        self.note = (voice(note, 100 / note * 100) * 32767).astype(np.int16)
+        self.everyone.add(name)
+        self.reset()
+
+    def reset(self):
+        self.messages, self.heard, self.frames, self.jobs = [], {}, {}, []
         self.singing = False
+        self.room = rtc.Room()
         self.room.on("data_received", self._message)
-        self.room.on("track_subscribed", self._listen)
+        self.room.on("track_subscribed", self._track)
+        self.room.on("participant_connected", lambda _: self.hello())
 
-    async def join(self):
-        await self.room.connect(f"ws://127.0.0.1:7880", token("teacher", "Lakshmi", ROOM))
+    async def join(self, room=ROOM):
+        lock = rtc.E2EEOptions(key_provider_options=rtc.KeyProviderOptions(shared_key=self.key.encode())) if self.key else None
+        await self.room.connect("ws://127.0.0.1:7880", token(self.name, room), rtc.RoomOptions(encryption=lock))
         source = rtc.AudioSource(RATE, 1)
         track = rtc.LocalAudioTrack.create_audio_track("voice", source)
         await self.room.local_participant.publish_track(track, rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE, dtx=False))
-        self.job = asyncio.create_task(self._sing(source))
+        self.jobs.append(asyncio.create_task(self._sing(source)))
+        self.hello()
+
+    async def leave(self):
+        for job in self.jobs:
+            job.cancel()
+        await self.room.disconnect()
+        self.reset()
 
     async def _sing(self, source):
-        note = (voice(C3, 100 / C3 * 100) * 32767).astype(np.int16)
         at, n = 0, RATE // 100
         while True:
-            block = note[at : at + n] if self.singing else np.zeros(n, np.int16)
-            at = (at + n) % (len(note) - n)
+            block = self.note[at : at + n] if self.singing else np.zeros(n, np.int16)
+            at = (at + n) % (len(self.note) - n)
             await source.capture_frame(rtc.AudioFrame(block.tobytes(), RATE, 1, n))
 
-    def _listen(self, track, *_):
-        if track.kind == rtc.TrackKind.KIND_AUDIO:
-            asyncio.create_task(self._record(track))
+    async def show(self, colour):
+        """Switches on a camera pointed at a plain wall."""
+        source = rtc.VideoSource(640, 360)
+        track = rtc.LocalVideoTrack.create_video_track("camera", source)
+        options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_CAMERA, simulcast=False)
+        self.camera = await self.room.local_participant.publish_track(track, options)
+        wall = np.full((360, 640, 4), (*colour, 255), np.uint8).tobytes()
 
-    async def _record(self, track):
+        async def film():
+            while True:
+                source.capture_frame(rtc.VideoFrame(640, 360, rtc.VideoBufferType.RGBA, wall))
+                await asyncio.sleep(1 / 15)
+
+        self.jobs.append(asyncio.create_task(film()))
+
+    def _track(self, track, _, person):
+        listen = self._record if track.kind == rtc.TrackKind.KIND_AUDIO else self._watch
+        self.jobs.append(asyncio.create_task(listen(track, person.identity)))
+
+    async def _record(self, track, who):
         async for event in rtc.AudioStream(track, sample_rate=RATE, num_channels=1):
             frame = np.frombuffer(event.frame.data, dtype=np.int16).astype(np.float32) / 32768
-            self.heard = np.concatenate([self.heard[-4 * RATE :], frame])
+            self.heard[who] = np.concatenate([self.heard.get(who, frame[:0])[-4 * RATE :], frame])
+
+    async def _watch(self, track, who):
+        async for _ in rtc.VideoStream(track):
+            self.frames[who] = self.frames.get(who, 0) + 1
 
     def _message(self, packet):
-        if packet.topic == "shruti":
-            self.messages.append(json.loads(packet.data))
-            print("      app says", self.messages[-1], flush=True)
+        if packet.topic != "shruti":
+            return
+        message = json.loads(packet.data)
+        self.messages.append(message)
+        print(f"      {self.name} gets", message, flush=True)
+        if message.get("type") == "hello" and not message.get("reply"):
+            self.hello(reply=True)
+
+    def hello(self, reply=False):
+        if self.role:
+            asyncio.create_task(self.say(type="hello", name=self.name, role=self.role, sa=self.sa, reply=reply))
 
     async def say(self, **message):
         await self.room.local_participant.publish_data(json.dumps(message), topic="shruti")
 
-    def student_here(self):
-        return any(True for _ in self.room.remote_participants.values())
+    def app(self):
+        """The app's ID in this call, or None if it isn't here."""
+        return next((who for who in self.room.remote_participants if who not in self.everyone), None)
+
+    async def listen(self, who=None, seconds=4):
+        """What comes from the app, or from someone else, over the next few seconds."""
+        who = who or self.app()
+        self.heard.pop(who, None)
+        await asyncio.sleep(seconds)
+        return self.heard.get(who, np.zeros(0, np.float32))
 
     async def hears(self):
-        self.heard = np.zeros(0, np.float32)
-        await asyncio.sleep(4)
-        return pitch(self.heard)
+        return pitch(await self.listen())
 
     async def told(self, seconds=8, **want):
         end = time.time() + seconds
@@ -288,9 +357,26 @@ class Teacher:
 run = asyncio.to_thread
 
 
-async def student_class(teacher):
-    link = f"shruticall://join?c={ROOM}&s=test-server&t=Lakshmi&sa=0"
+async def open_link():
+    link = f"shruticall://join?r={ROOM}&k={KEY}&s=test-server&t=Lakshmi&sa=0"
     await run(shell, f"am start -W -a android.intent.action.VIEW -d '{link}' {APP}")
+
+
+async def join_class(teacher):
+    """Taps Join until the call is up. The emulator's network sometimes needs another go."""
+    for attempt in range(1, 4):
+        teacher.messages.clear()
+        await run(tap, "Join class")
+        if await teacher.told(type="hello", role="STUDENT", sa=19, seconds=30):
+            break
+        await run(photo, f"no-connection-{attempt}")
+        await run(tap, "Leave", 3)
+        await asyncio.sleep(3)
+    return attempt
+
+
+async def student_class(teacher):
+    await open_link()
     check("first launch asks for your shruti", await run(find, "Set your shruti"))
     await run(photo, "1-first-launch")
     await run(type_into, "Your name", "Ananya")
@@ -300,17 +386,11 @@ async def student_class(teacher):
     await run(tap, "Save", 25, True)
     check("the link offers the teacher's class", await run(find, "Lakshmi's class"))
     await run(photo, "3-student-home")
-    for attempt in range(1, 4):  # the emulator's network sometimes needs another go
-        await run(tap, "Join class")
-        if await teacher.told(type="hello", sa=19, seconds=30):
-            break
-        await run(photo, f"no-connection-{attempt}")
-        await run(tap, "Leave", 3)
-        await asyncio.sleep(3)
-    check("joins and tells the teacher the student's Sa", teacher.messages, f"attempt {attempt}")
+    attempt = await join_class(teacher)
+    check("joins and tells the teacher who it is", await teacher.told(type="hello", name="Ananya", sa=19), f"attempt {attempt}")
     check("shows the shift", await run(find, r"\+7"))
-    await teacher.say(type="hello", sa=0)
     check("tells the teacher how far it shifts", await teacher.told(type="shift", semitones=7))
+    check("says the call is encrypted", await run(find, "End-to-end encrypted", 5))
     await run(photo, "4-in-class")
 
     teacher.singing = True
@@ -346,18 +426,76 @@ async def student_class(teacher):
     await run(tap, "Use the higher octave .*")
 
     await run(tap, "Camera on")
-    await asyncio.sleep(4)
+    await teacher.show(ORANGE)
+    await asyncio.sleep(5)
     await run(photo, "6-camera")
+    check("teacher sees the student", teacher.frames.get(teacher.app(), 0) > 10, f"{teacher.frames.get(teacher.app(), 0)} pictures")
+    seen = Image.open(OUT / "6-camera.png").convert("RGB")
+    colour = seen.getpixel((seen.width // 3, seen.height // 2))
+    check("student sees the teacher", max(abs(a - b) for a, b in zip(colour, ORANGE)) < 40, colour)
 
+
+async def eavesdropper(teacher):
+    """Someone LiveKit lets in, but who doesn't have the class link."""
+    spy = Caller("spy", note=A3, key=None)
+    await spy.join()
+    check("warns that someone without the link is there", await run(find, "Someone is connected without the class link.*", 40))
+    await run(photo, "7-eavesdropper")
+
+    teacher.singing = True
+    with Microphone(G3):
+        await asyncio.sleep(2)
+        to_teacher, to_spy, from_teacher = await asyncio.gather(teacher.listen(), spy.listen(), spy.listen(teacher.name))
+    teacher.singing = False
+    good, bad, other = clearness(to_teacher, C3), clearness(to_spy, C3), clearness(from_teacher, C3)
+    check("the teacher hears the student clearly", good > 0.8, round(good, 2))
+    check("the eavesdropper gets only noise from the student", len(to_spy) and bad < 0.4, round(bad, 2))
+    check("and only noise from the teacher", len(from_teacher) and other < 0.4, round(other, 2))
+    check("the eavesdropper sees no pictures", sum(spy.frames.values()) == 0, spy.frames)
+    check("and reads no messages", not spy.messages, spy.messages)
+
+    spy.singing = True
+    await asyncio.sleep(1)
+    sound = await run(hear_speaker)
+    check("the student can't hear them either", pitch(sound) is None, f"heard {pitch(sound)}")
+    spy.singing = False
+    await spy.say(type="original", on=True)
+    with Microphone(G3):
+        await asyncio.sleep(2)
+        got = await teacher.hears()
+        check("their messages are ignored", near(got, C3), f"heard {got and round(got, 1)}")
+
+    server = api.LiveKitAPI("http://127.0.0.1:7880", "devkey", "secret")
+    there = (await server.room.list_participants(api.ListParticipantsRequest(room=ROOM))).participants
+    await server.aclose()
+    app = next(p for p in there if p.identity == teacher.app())
+    check("LiveKit has no name for the student", not app.name and "Ananya" not in str(app), app.identity)
+    check("and knows every track is encrypted", app.tracks and all(t.encryption == 1 for t in app.tracks))
+    await spy.leave()
+    await asyncio.sleep(2)
+    check("the warning goes when they do", not await run(find, "Someone is connected.*", 2))
+
+
+async def uninvited(teacher):
+    """Someone who got hold of the class link."""
+    priya = Caller("Priya", "STUDENT", 14)
+    await priya.join()
+    check("warns that someone else is in the class", await run(find, "Priya is also in this class.*", 20))
+    await run(photo, "8-uninvited")
+    await priya.leave()
+    check("and still says so after they leave", await run(find, "Priya opened this class link too.*", 10))
+
+
+async def in_the_background(teacher):
     await run(shell, "input keyevent KEYCODE_HOME")
     await asyncio.sleep(8)
     with Microphone(G3):
         await asyncio.sleep(2)
         got = await teacher.hears()
-        check("the class carries on in the background", teacher.student_here() and near(got, C3), f"heard {got and round(got, 1)}")
+        check("the class carries on in the background", near(got, C3), f"heard {got and round(got, 1)}")
     await run(shell, "cmd statusbar expand-notifications")
     await asyncio.sleep(2)
-    await run(photo, "7-notification")
+    await run(photo, "9-notification")
     teacher.messages.clear()
     if await run(find, "Class with Lakshmi", 5) and not await run(find, "(?i)Turn shift off", 2):
         await run(tap, "Expand", 5)
@@ -376,8 +514,43 @@ async def student_class(teacher):
     await run(tap, "Leave")
     check("leaving goes home", await run(find, "Lakshmi's class"))
     await asyncio.sleep(3)
-    check("the teacher sees the student leave", not teacher.student_here())
+    check("the teacher sees the student leave", not teacher.app())
     check("nothing keeps running", "CallService" not in await run(shell, f"dumpsys activity services {APP}"))
+
+
+async def joining_again(teacher):
+    _, x, y, _ = await run(find, "Join class")
+    TokenServer.wait = 4  # long enough to press Mute before the call is up
+    teacher.messages.clear()
+    await run(shell, f"input tap {x} {y}")
+    await run(tap, "Mute", 4)
+    TokenServer.wait = 0
+    check("joins again", await teacher.told(type="hello", role="STUDENT", seconds=30))
+    with Microphone(G3):
+        sound = await teacher.listen(seconds=5)
+        check("pressing Mute while it connects sticks", clearness(sound, C3) < 0.4 and await run(find, "Unmute", 3), round(clearness(sound, C3), 2))
+        await run(tap, "Unmute")
+        await asyncio.sleep(1)
+        got = await teacher.hears()
+        check("and Unmute brings the voice back", near(got, C3), f"heard {got and round(got, 1)}")
+    await run(tap, "Leave")
+    await run(find, "Join class")
+
+    priya = Caller("Priya", "STUDENT", 14)
+    await priya.join()
+    await asyncio.sleep(3)
+    await run(tap, "Join class")
+    check("is turned away when the place is taken", await run(find, "Someone is already in this class.*", 40))
+    await run(photo, "10-turned-away")
+    await asyncio.sleep(2)
+    check("and really leaves", not teacher.app())
+    await priya.leave()
+    await run(tap, "OK")
+
+
+def saved_students():
+    saved = ET.fromstring(shell(f"cat /data/data/{APP}/shared_prefs/shruti-call.xml"))
+    return json.loads(saved.find("string[@name='students']").text)
 
 
 async def teacher_side():
@@ -393,13 +566,47 @@ async def teacher_side():
     await run(type_into, "Student's name", "Rohan")
     await run(tap, "Add")
     check("the student is listed", await run(find, "Rohan"))
-    await run(photo, "8-teacher-home")
+    await run(photo, "11-teacher-home")
+
+    first = (await run(saved_students))[0]
+    await run(tap, "Share link")
+    shared = await run(find, "Join my music class.*", 15)
+    await run(photo, "12-share")
+    check("the shared link carries the room and its key", shared and f"#r={first['code']}&k={first['key']}&" in shared[0])
+    await run(shell, "input keyevent KEYCODE_BACK")
+
     await run(tap, "Start class")
     check("the teacher waits in the class", await run(find, "Waiting for your student", 40))
     check("with the student's name on top", await run(find, "Rohan", 5))
-    await run(photo, "9-teacher-waiting")
+    await run(photo, "13-teacher-waiting")
+    student = Caller("Rohan K", "STUDENT", 19, key=first["key"])
+    await student.join(first["code"])
+    check("hears from the teacher's phone", await student.told(type="hello", name="Ananya", role="TEACHER", sa=0, seconds=15))
+    await student.say(type="shift", semitones=7)
+    check("shows who came and where they sing", await run(find, "They sing in G. You hear them in C.") and await run(find, "Rohan K", 5))
+    await run(photo, "14-teacher-in-class")
+    student.singing = True
+    await asyncio.sleep(2)
+    got = pitch(await run(hear_speaker))
+    check("the teacher hears the student", near(got, C3), f"wanted {C3} Hz, heard {got and round(got, 1)}")
+    student.singing = False
+    with Microphone(G3):
+        await asyncio.sleep(2)
+        got = await student.hears()
+        check("the teacher's own voice is left alone", near(got, G3), f"wanted {G3} Hz, heard {got and round(got, 1)}")
+    await run(tap_switch)
+    check("the teacher can ask for the real voice", await student.told(type="original", on=True))
     await run(tap, "Leave")
-    await run(find, "Rohan")
+    await student.leave()
+
+    await run(tap, "More")
+    await run(photo, "15-more")
+    await run(tap, "Make a new link")
+    await run(photo, "16-new-link")
+    await run(tap, "Make new link")
+    second = (await run(saved_students))[0]
+    fresh = second["name"] == "Rohan" and second["code"] != first["code"] and second["key"] != first["key"]
+    check("a new link changes both the room and the key", fresh)
 
 
 async def try_the_shift():
@@ -414,8 +621,20 @@ async def try_the_shift():
     moved = [i for i, p in enumerate(second) if near(p, G3 * 2 ** (7 / 12))]
     heard = [p and round(p) for p in second]
     check("the voice test plays it as sung, then shifted", sung and moved and max(sung) < min(moved), f"heard {heard}")
-    await run(photo, "10-voice-test")
+    await run(photo, "17-voice-test")
     check("and is ready to go again", await run(find, "Record", 25))
+
+
+async def nothing_given_away():
+    told = json.dumps(TokenServer.asked)
+    names = [w for w in ("Ananya", "Lakshmi", "Rohan", "participant_name") if w in told]
+    check("the token server was never given a name", TokenServer.asked and not names, names or f"{len(TokenServer.asked)} requests")
+    ids = {ask["room_name"]: ask["participant_identity"] for ask in TokenServer.asked}
+    check("the phone has a different ID in each class", len(ids) == 2 and len(set(ids.values())) == 2)
+    log = subprocess.run(["docker", "logs", "livekit"], capture_output=True, text=True)
+    everything = told + log.stdout + log.stderr
+    check("the server never saw the key", len(log.stdout + log.stderr) > 1000 and KEY not in everything)
+    check("or the student's name", "Ananya" not in everything)
 
 
 async def main():
@@ -424,14 +643,16 @@ async def main():
     adb("logcat", "-c")
     global pb, phone
     pb, phone = emulator()
-    teacher = Teacher()
+    teacher = Caller("Lakshmi", "TEACHER", 0)
     await teacher.join()
-    for part in (lambda: student_class(teacher), teacher_side, try_the_shift):
+    parts = [(p, (teacher,)) for p in (student_class, eavesdropper, uninvited, in_the_background, joining_again)]
+    for part, people in parts + [(teacher_side, ()), (try_the_shift, ()), (nothing_given_away, ())]:
+        print(f"---- {part.__name__}", flush=True)
         try:
-            await part()
+            await part(*people)
         except Exception as e:  # keep going, so that one run shows as much as possible
             traceback.print_exc()
-            check(getattr(part, "__name__", "student_class") + " finished", False, e)
+            check(part.__name__ + " finished", False, e)
             photo(f"stuck-{len(results)}")
             shell(f"am start -W -n {APP}/.MainActivity")
     log = adb("logcat", "-d", "-v", "time")
@@ -445,4 +666,5 @@ async def main():
     os._exit(1 if failed else 0)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
