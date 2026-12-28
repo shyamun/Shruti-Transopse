@@ -806,7 +806,7 @@ async def a_busy_teacher():
     order = [t.split(", ")[1] for t in seen if re.fullmatch(CLOCK + r", \w+", t)]
     check("the other side lists every class, newest first", order[:5] == ["Rohan", "Rohan", "Meera", "Arjun", "Rohan"], order)
     await run(photo, "22-by-date")
-    await run(tap, CLOCK + ", Meera")
+    row = (await run(tap, CLOCK + ", Meera"))[0]
     check("details are exact", await run(find, "1 hr 20 min 12 sec", 10) and await run(find, "Vathapi pallavi", 5))
     await run(photo, "23-details")
     await run(tap, "Change note")
@@ -818,7 +818,7 @@ async def a_busy_teacher():
     await run(tap, "Delete")
     await asyncio.sleep(1)
     left = [t for t, *_ in await run(nodes)]
-    check("a class can be deleted", sum(bool(re.fullmatch(CLOCK + ", Meera", t)) for t in left) == order.count("Meera") - 1, left)
+    check("a class can be deleted", len(left) > 10 and row not in left, row)
     await run(shell, "input keyevent KEYCODE_BACK")
     check("back returns to the Home tab", await run(find, "Your students", 10))
 
