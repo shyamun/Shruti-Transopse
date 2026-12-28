@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#6A2A3B">
+<title>Music class · Shruti Call</title>
+<meta property="og:title" content="Your music class is ready">
+<meta property="og:description" content="Open it in Shruti Call. You'll hear your teacher in your own shruti.">
+<style>
+  :root { --rosewood: #6A2A3B; --ink: #221B25; --quiet: #5B5161; --page: #F5F3F7; --card: #fff; --line: #DDD6E1; --brass: #E0B566; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #EFE9F2; --quiet: #C6BBCC; --page: #17121B; --card: #221B27; --line: #43394A; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100svh; background: var(--page); color: var(--ink); font: 17px/1.5 system-ui, sans-serif; }
+  header { height: 38svh; min-height: 190px; background: var(--rosewood); display: flex; justify-content: center; align-items: flex-end; gap: 10px; overflow: hidden; }
+  /* Three harmonium keys, the middle one raised, as on the app icon. */
+  header i { width: 58px; height: 150px; border-radius: 0 0 12px 12px; background: #F6EFF1; margin-bottom: 26px; }
+  header i:nth-child(2) { background: var(--brass); margin-bottom: 58px; }
+  main { max-width: 30rem; margin: 0 auto; padding: 28px 20px 40px; }
+  h1 { font-size: 1.75rem; line-height: 1.2; margin: 0 0 8px; text-wrap: balance; overflow-wrap: anywhere; }
+  p { margin: 0 0 20px; color: var(--quiet); }
+  a.button { display: block; text-align: center; text-decoration: none; padding: 15px 20px; border-radius: 28px; font-weight: 600; margin-bottom: 12px; }
+  a.main { background: var(--rosewood); color: #fff; }
+  a.other { border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+  a:focus-visible { outline: 3px solid var(--brass); outline-offset: 3px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header aria-hidden="true"><i></i><i></i><i></i></header>
+<main>
+  <h1 id="title">Your music class</h1>
+  <p id="text">Open it in the Shruti Call app. You'll hear your teacher in your own shruti.</p>
+  <a id="open" class="button main" href="#" hidden>Open class</a>
+  <a id="get" class="button other" href="https://github.com/shyamun/Shruti-Transopse/releases/download/test-build/shruti-call.apk">Get the Android app</a>
+  <p id="how">After it downloads, open the file and allow the install. Then come back and tap Open class.</p>
+</main>
+<script>
+  // The class details sit after the #, so they stay on this phone and never reach the web server.
+  const details = location.hash.slice(1);
+  const parts = new URLSearchParams(details);
+  const el = id => document.getElementById(id);
+  const valid = /^[a-z0-9-]{6,40}$/.test(parts.get('c') || '') && /^[A-Za-z0-9_-]{3,100}$/.test(parts.get('s') || '');
+  const iphone = /iPhone|iPad/.test(navigator.userAgent);
+  const teacher = (parts.get('t') || '').trim().slice(0, 40);
+
+  // On GitHub Pages the address says which repo the app comes from, so a rename needs no edit here.
+  const owner = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i);
+  const repo = location.pathname.split('/')[1];
+  if (owner && repo) el('get').href = `https://github.com/${owner[1]}/${repo}/releases/download/test-build/shruti-call.apk`;
+
+  if (valid && teacher) el('title').textContent = teacher + "'s music class";
+  if (iphone) {
+    el('text').textContent = 'Shruti Call works only on Android phones for now.';
+    el('get').hidden = el('how').hidden = true;
+  } else if (valid) {
+    const missing = location.pathname + '?get=1#' + details;
+    const fallback = encodeURIComponent(location.origin + missing);
+    el('open').href = 'intent://join?' + details + '#Intent;scheme=shruticall;package=app.shruticall;S.browser_fallback_url=' + fallback + ';end';
+    el('open').hidden = false;
+    if (new URLSearchParams(location.search).has('get')) el('text').textContent = 'You need the app first. Get it below, then come back to this page.';
+  } else {
+    el('title').textContent = 'Shruti Call';
+    el('text').textContent = details
+      ? 'This class link is incomplete. Ask your teacher to send it again.'
+      : 'Online music classes where you hear your teacher in your own shruti.';
+    el('how').textContent = 'After it downloads, open the file and allow the install.';
+  }
+</script>
+</body>
+</html>

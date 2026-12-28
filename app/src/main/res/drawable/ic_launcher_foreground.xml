@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Three harmonium keys, the middle one raised: one voice moved up to meet another. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#F6EFF1"
+        android:pathData="M32,42h12v30a4,4 0 0 1 -4,4h-4a4,4 0 0 1 -4,-4z" />
+    <path
+        android:fillColor="#E0B566"
+        android:pathData="M48,32h12v30a4,4 0 0 1 -4,4h-4a4,4 0 0 1 -4,-4z" />
+    <path
+        android:fillColor="#F6EFF1"
+        android:pathData="M64,42h12v30a4,4 0 0 1 -4,4h-4a4,4 0 0 1 -4,-4z" />
+</vector>

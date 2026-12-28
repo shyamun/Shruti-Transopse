@@ -1,0 +1,67 @@
+package app.shruticall.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class Role { TEACHER, STUDENT }
+
+data class Profile(val id: String, val name: String, val role: Role, val sa: Shruti)
+
+/** One of a teacher's students. Each keeps the same link from class to class. */
+data class Student(val name: String, val code: String)
+
+/** Everything the app remembers. It all stays on this phone. */
+class Store(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("shruti-call", Context.MODE_PRIVATE)
+
+    var profile: Profile?
+        get() {
+            val name = prefs.getString("name", null) ?: return null
+            val sa = Shruti.fromCode(prefs.getInt("sa", -1)) ?: return null
+            val role = if (prefs.getString("role", null) == Role.TEACHER.name) Role.TEACHER else Role.STUDENT
+            return Profile(deviceId(), name, role, sa)
+        }
+        set(value) {
+            if (value == null) return
+            prefs.edit()
+                .putString("name", value.name)
+                .putString("role", value.role.name)
+                .putInt("sa", value.sa.code)
+                .apply()
+        }
+
+    /** The teacher's LiveKit token server ID. Students get it from the class link. */
+    var server: String
+        get() = prefs.getString("server", "").orEmpty()
+        set(value) = prefs.edit().putString("server", value).apply()
+
+    var students: List<Student>
+        get() = runCatching {
+            val saved = JSONArray(prefs.getString("students", "[]"))
+            List(saved.length()) { i -> saved.getJSONObject(i).let { Student(it.getString("name"), it.getString("code")) } }
+        }.getOrDefault(emptyList())
+        set(value) {
+            val list = JSONArray()
+            value.forEach { list.put(JSONObject().put("name", it.name).put("code", it.code)) }
+            prefs.edit().putString("students", list.toString()).apply()
+        }
+
+    /** The last class a student was invited to. */
+    var lastClass: ClassLink?
+        get() = prefs.getString("lastClass", null)?.let(ClassLink::parse)
+        set(value) = prefs.edit().putString("lastClass", value?.toUrl("")).apply()
+
+    var shiftOn: Boolean
+        get() = prefs.getBoolean("shiftOn", true)
+        set(value) = prefs.edit().putBoolean("shiftOn", value).apply()
+
+    var otherOctave: Boolean
+        get() = prefs.getBoolean("otherOctave", false)
+        set(value) = prefs.edit().putBoolean("otherOctave", value).apply()
+
+    private fun deviceId(): String = prefs.getString("id", null) ?: UUID.randomUUID().toString().also {
+        prefs.edit().putString("id", it).apply()
+    }
+}

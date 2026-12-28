@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="window">#17121B</color>
+    <color name="widget_off_fill">#352C3B</color>
+    <color name="widget_off_text">#EFE9F2</color>
+</resources>

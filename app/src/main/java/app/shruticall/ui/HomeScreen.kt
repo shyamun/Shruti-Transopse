@@ -1,0 +1,335 @@
+package app.shruticall.ui
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.shruticall.BuildConfig
+import app.shruticall.audio.VoiceTest
+import app.shruticall.data.ClassLink
+import app.shruticall.data.Profile
+import app.shruticall.data.Role
+import app.shruticall.data.Store
+import app.shruticall.data.Student
+import app.shruticall.data.signed
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+@Composable
+fun HomeScreen(
+    store: Store,
+    profile: Profile,
+    lastClass: ClassLink?,
+    message: String?,
+    onDismissMessage: () -> Unit,
+    onEditProfile: () -> Unit,
+    onLinkPasted: (ClassLink) -> Unit,
+    onJoin: (ClassLink, Role) -> Unit,
+    withMicrophone: (action: () -> Unit) -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .safeDrawingPadding()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Header(profile, onEditProfile)
+        if (message != null) {
+            Panel {
+                Text(message)
+                TextButton(onClick = onDismissMessage) { Text("OK") }
+            }
+        }
+        if (profile.role == Role.TEACHER) {
+            TeacherHome(store, profile, onJoin)
+        } else {
+            StudentHome(lastClass, onLinkPasted, onJoin)
+        }
+        TryTheShift(withMicrophone)
+        Note("Use wired earphones for class. Bluetooth makes singing sound like a phone call.")
+    }
+}
+
+@Composable
+private fun Header(profile: Profile, onEdit: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                profile.name,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "Sa on ${profile.sa.name} (${profile.sa.kattai} kattai)",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        OutlinedButton(onClick = onEdit) { Text("Change") }
+    }
+}
+
+// ---- teacher ----
+
+@Composable
+private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role) -> Unit) {
+    var server by remember { mutableStateOf(store.server) }
+    var editingServer by remember { mutableStateOf(store.server.isEmpty()) }
+    var students by remember { mutableStateOf(store.students) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var removing by remember { mutableStateOf<Student?>(null) }
+    val context = LocalContext.current
+
+    if (editingServer) {
+        ServerSetup(server, onSave = {
+            store.server = it
+            server = it
+            editingServer = false
+        })
+        return
+    }
+
+    fun linkFor(student: Student) = ClassLink(student.code, server, profile.name, profile.sa)
+
+    fun save(list: List<Student>) {
+        store.students = list
+        students = list
+    }
+
+    Panel {
+        PanelTitle("Your students")
+        if (students.isEmpty()) Note("Add a student to get a class link for them. The same link works for every class.")
+        students.forEachIndexed { i, student ->
+            if (i > 0) HorizontalDivider()
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        student.name,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = { removing = student }) { Text("Remove") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onJoin(linkFor(student), Role.TEACHER) }, modifier = Modifier.weight(1f)) {
+                        Text("Start class")
+                    }
+                    OutlinedButton(onClick = { share(context, linkFor(student)) }, modifier = Modifier.weight(1f)) {
+                        Text("Share link")
+                    }
+                }
+            }
+        }
+        OutlinedButton(onClick = { adding = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Text("Add a student")
+        }
+    }
+    TextButton(onClick = { editingServer = true }) { Text("Change class server") }
+
+    if (adding) {
+        AddStudent(
+            onAdd = {
+                save(students + Student(it, ClassLink.newCode()))
+                adding = false
+            },
+            onCancel = { adding = false },
+        )
+    }
+    removing?.let { student ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${student.name}?") },
+            text = { Text("Their class link will stop being yours to start. You can add them again with a new link.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    save(students - student)
+                    removing = null
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun ServerSetup(current: String, onSave: (String) -> Unit) {
+    var id by rememberSaveable { mutableStateOf(current) }
+    Panel {
+        PanelTitle("Connect your class server")
+        Note("One-time setup. In LiveKit Cloud, open your project's Settings, turn on Development token server and copy its ID.")
+        OutlinedTextField(
+            value = id,
+            onValueChange = { id = it.trim() },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Token server ID") },
+            singleLine = true,
+        )
+        Button(
+            onClick = { onSave(id) },
+            enabled = ClassLink.isServerId(id),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Save") }
+    }
+}
+
+@Composable
+private fun AddStudent(onAdd: (String) -> Unit, onCancel: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Add a student") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(40) },
+                label = { Text("Student's name") },
+                singleLine = true,
+            )
+        },
+        confirmButton = { TextButton(onClick = { onAdd(name.trim()) }, enabled = name.isNotBlank()) { Text("Add") } },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+private fun share(context: Context, link: ClassLink) {
+    val text = "Join my music class: ${link.toUrl(BuildConfig.LINK_PAGE)}"
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    context.startActivity(Intent.createChooser(send, "Share class link"))
+}
+
+// ---- student ----
+
+@Composable
+private fun StudentHome(lastClass: ClassLink?, onLinkPasted: (ClassLink) -> Unit, onJoin: (ClassLink, Role) -> Unit) {
+    var pasted by rememberSaveable { mutableStateOf("") }
+    val found = remember(pasted) { ClassLink.parse(pasted) }
+    if (lastClass != null) {
+        Panel {
+            PanelTitle("${lastClass.teacher}'s class")
+            Note("They sing in ${lastClass.teacherSa.name}. You'll hear them in your own shruti.")
+            Button(
+                onClick = { onJoin(lastClass, Role.STUDENT) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text("Join class") }
+        }
+    }
+    Panel {
+        PanelTitle(if (lastClass == null) "Join your class" else "Join a different class")
+        Note("Tap the link your teacher sent, or paste it here.")
+        OutlinedTextField(
+            value = pasted,
+            onValueChange = { pasted = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Class link") },
+            isError = pasted.isNotBlank() && found == null,
+            supportingText = if (pasted.isNotBlank() && found == null) {
+                { Text("That doesn't look like a class link. Copy the whole message and try again.") }
+            } else {
+                null
+            },
+            maxLines = 3,
+        )
+        OutlinedButton(
+            onClick = {
+                if (found != null) {
+                    pasted = ""
+                    onLinkPasted(found)
+                }
+            },
+            enabled = found != null,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Use this link") }
+    }
+}
+
+// ---- trying the shift without a call ----
+
+@Composable
+private fun TryTheShift(withMicrophone: (action: () -> Unit) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var semitones by rememberSaveable { mutableIntStateOf(7) }
+    var step by remember { mutableStateOf<VoiceTest.Step?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    Panel {
+        PanelTitle("Hear your voice shifted")
+        Note("Sing for 6 seconds. You'll hear it as you sang it, then shifted.")
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedButton(onClick = { semitones-- }, enabled = step == null && semitones > -12) { Text("Lower") }
+            Text(signed(semitones), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            OutlinedButton(onClick = { semitones++ }, enabled = step == null && semitones < 12) { Text("Higher") }
+        }
+        Button(
+            onClick = {
+                withMicrophone {
+                    problem = null
+                    scope.launch {
+                        try {
+                            VoiceTest.run(semitones) { step = it }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = "Couldn't use the microphone. Close other apps that use it and try again."
+                        } finally {
+                            step = null
+                        }
+                    }
+                }
+            },
+            enabled = step == null,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) {
+            Text(
+                when (step) {
+                    null -> "Record"
+                    VoiceTest.Step.RECORDING -> "Sing now"
+                    VoiceTest.Step.ORIGINAL -> "Playing as you sang it"
+                    VoiceTest.Step.SHIFTED -> "Playing shifted"
+                },
+            )
+        }
+        problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
