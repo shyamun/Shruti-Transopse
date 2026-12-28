@@ -1,0 +1,68 @@
+PASS  first launch asks for your shruti  
+PASS  the link offers the teacher's class  
+PASS  joins and tells the teacher who it is  attempt 1
+PASS  shows the shift  
+PASS  tells the teacher how far it shifts  
+PASS  explains that the call is private  
+PASS  student hears the teacher's C as G  wanted 196.0 Hz, heard 196.0
+PASS  shows that the teacher is singing  
+PASS  shows when the teacher's microphone is off  
+PASS  teacher hears the student's G as C  wanted 130.81 Hz, heard 130.8
+PASS  teacher can ask for the real voice  wanted 196.0 Hz, heard 196.0
+PASS  the switch turns the shift off  
+PASS  with it off the teacher sounds as sung  wanted 130.81 Hz, heard 130.8
+PASS  and on again  
+PASS  the octave button gives the smaller shift  
+PASS  student sees the teacher  (235, 121, 30)
+PASS  teacher sees the student  21 pictures
+PASS  and again each time the teacher's camera comes back  [(235, 121, 30), (235, 121, 30), (235, 121, 30), (235, 121, 30)]
+PASS  off the screen, the phone stops receiving the camera  
+PASS  and the picture is back when the app is  (235, 121, 30)
+PASS  warns that someone without the link is there  
+PASS  the eavesdropper can't make out the pictures  0 pictures, likeness []
+PASS  the student's camera goes off  
+PASS  the teacher hears the student clearly  0.96
+PASS  the eavesdropper can't make out the student  0.0
+PASS  or the teacher  0.09
+PASS  and reads no messages  []
+PASS  the student can't hear them either  heard None
+PASS  their messages are ignored  heard 130.8
+PASS  LiveKit has no name for the student  a0c8ef3b-8e5f-36dc-b690-5d0c1b7ad56e
+PASS  and knows every track is encrypted  
+PASS  the warning goes when they do  
+PASS  warns that someone else is in the class  
+PASS  Mute and Leave stay in reach with the phone on its side  
+PASS  and still says so after they leave  
+PASS  the class carries on in the background  heard 130.8
+PASS  the notification switches the shift  
+PASS  the widget's tap switches the shift  
+PASS  coming back shows the call again  
+PASS  leaving goes home  
+PASS  a student's Classes tab lists the class  
+PASS  with nothing else to choose  
+PASS  tapping it gives the exact length  
+PASS  but a student can't change it  
+PASS  the teacher sees the student leave  
+PASS  nothing keeps running  
+PASS  joins again  
+PASS  pressing Mute while it connects sticks  0.0
+PASS  and Unmute brings the voice back  heard 131.0
+PASS  is turned away when the place is taken  
+PASS  and really leaves  
+PASS  a link with a wrong server says so  
+FAIL  a pasted link is recognised  
+FAIL  and joins straight away  
+FAIL  joining_again finished  Never saw 'Leave'. On screen: ['Close sheet', 'Drag handle', 'Join with a link', 'Class link', 'Paste', 'Copy the message from your teacher, then paste it here.', 'Join class']
+PASS  a new teacher is asked for the class server  
+PASS  a wrong ID is caught straight away  
+PASS  the student is listed  
+FAIL  both_apps finished  Never saw 'Leave'. On screen: ['Close sheet', 'Drag handle', 'Join with a link', 'Class link', 'Paste', 'Copy the message from your teacher, then paste it here.', 'Join class']
+FAIL  teacher_side finished  Never saw 'Your details'. On screen: ['Close sheet', 'Drag handle', 'Join with a link', 'Class link', 'Paste', 'Copy the message from your teacher, then paste it here.', 'Join class']
+FAIL  a_busy_teacher finished  'NoneType' object has no attribute 'text'
+PASS  the voice test plays it as sung, then shifted  heard [None, None, 196, 196, 196, 196, 196, None, 294, 294, 294, 294, 294, None, None]
+PASS  and is ready to go again  
+PASS  the token server was never given a name  6 requests
+FAIL  the phone has a different ID in each class  1 classes
+PASS  the server never saw the key  
+PASS  or the student's name  
+PASS  no crashes  
