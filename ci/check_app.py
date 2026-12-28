@@ -258,14 +258,30 @@ def tap_switch():
 
 
 def type_into(label, text):
+    """Types a few letters at a time. Android throws away keys that have waited 10 seconds, and this emulator is slow."""
     tap(label)
     for _ in range(3):
-        shell(f"input text '{text}'")
-        if find(re.escape(text), 5):
+        if all(type_piece(text[:end], text[start:end]) for start, end in pieces(text)):
             break
-        shell("input keyevent 123" + " 67" * (len(text) + 5))  # A busy emulator drops keys. Wipe it all and type again.
+        shell("input keyevent 123")  # to the end, then wipe it all and start again
+        for _ in range(0, len(text) + 5, 10):
+            shell("input keyevent" + " 67" * 10)
     shell("input keyevent 111")  # puts the keyboard away
     time.sleep(0.8)
+
+
+def pieces(text, size=10):
+    """Where each piece starts and ends. "%s" is how adb types a space, so it is never cut in half."""
+    keys, at = re.findall("%s|.", text), 0
+    for i in range(0, len(keys), size):
+        end = at + len("".join(keys[i : i + size]))
+        yield at, end
+        at = end
+
+
+def type_piece(so_far, piece):
+    shell(f"input text '{piece}'")
+    return find(re.escape(so_far.replace("%s", " ")), 12) is not None
 
 
 # ---- the other people ----
