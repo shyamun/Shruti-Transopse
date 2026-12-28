@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import app.shruticall.BuildConfig
 import app.shruticall.audio.Earphones
 import app.shruticall.audio.ShiftProcessor
 import app.shruticall.data.ClassLink
@@ -36,6 +37,7 @@ import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
+import io.livekit.android.token.DevelopmentTokenServerOptions
 import io.livekit.android.token.TokenRequestOptions
 import io.livekit.android.token.TokenSource
 import kotlinx.coroutines.CancellationException
@@ -121,7 +123,7 @@ object CallManager {
     // ---- joining and leaving ----
 
     /** Call only with the microphone permission granted and the app on screen. */
-    fun join(context: Context, link: ClassLink, role: Role) {
+    fun join(context: Context, link: ClassLink, role: Role, studentName: String? = null) {
         if (current.value.phase != Phase.IDLE) return
         val appContext = context.applicationContext
         val store = Store(appContext)
@@ -133,7 +135,7 @@ object CallManager {
             role = role,
             mySa = me.sa,
             otherSa = if (role == Role.STUDENT) link.teacherSa else null,
-            otherName = if (role == Role.STUDENT) link.teacher else null,
+            otherName = if (role == Role.STUDENT) link.teacher else studentName,
             shiftOn = store.shiftOn,
             otherOctave = store.otherOctave,
             earphones = earphones,
@@ -160,7 +162,8 @@ object CallManager {
     }
 
     private suspend fun connect(context: Context, link: ClassLink, me: Profile, earphones: Earphones) = coroutineScope {
-        val pass = TokenSource.fromDevelopmentTokenServer(link.server)
+        val address = DevelopmentTokenServerOptions(baseUrl = BuildConfig.TOKEN_SERVER.ifEmpty { null })
+        val pass = TokenSource.fromDevelopmentTokenServer(link.server, address)
             .fetch(
                 TokenRequestOptions(
                     roomName = link.code,

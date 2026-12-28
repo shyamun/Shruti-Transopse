@@ -46,6 +46,10 @@ wrong. It adds about 28 ms.
 GitHub builds a new APK on every push to `main` and puts it in the test build release. To build it
 yourself, open the folder in Android Studio, or run `./gradlew testReleaseUnitTest assembleRelease`.
 
+`ci/check_app.py` uses the whole app on an emulator in a real call, sings to it and checks what both
+sides hear. It is slow, so run it when a change touches the call: open Actions, pick "Check on an
+emulator" and press Run workflow.
+
 ## Before this goes beyond testing
 
 - **Token server.** The development token server lets anyone with a class link use your LiveKit

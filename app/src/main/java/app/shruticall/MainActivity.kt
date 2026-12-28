@@ -112,8 +112,10 @@ private fun App(store: Store, lastClass: ClassLink?, onLink: (ClassLink) -> Unit
             onDismissMessage = CallManager::clearMessage,
             onEditProfile = { editing = true },
             onLinkPasted = onLink,
-            onJoin = { link, role ->
-                withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) { CallManager.join(context, link, role) }
+            onJoin = { link, role, studentName ->
+                withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) {
+                    CallManager.join(context, link, role, studentName)
+                }
             },
             withMicrophone = { action ->
                 withPermissions(listOf(Manifest.permission.RECORD_AUDIO), Manifest.permission.RECORD_AUDIO, action)

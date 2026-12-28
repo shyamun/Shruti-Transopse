@@ -20,6 +20,8 @@ android {
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "0.1.$versionCode"
         buildConfigField("String", "LINK_PAGE", "\"$linkPage\"")
+        buildConfigField("String", "TOKEN_SERVER", "\"\"") // Empty means LiveKit Cloud's own.
+        manifestPlaceholders["cleartext"] = "false"
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
@@ -41,6 +43,14 @@ android {
         }
         debug {
             signingConfig = signingConfigs.getByName("test")
+        }
+        // The release app pointed at a LiveKit server on the test machine. See ci/check_app.py.
+        create("check") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            buildConfigField("String", "TOKEN_SERVER", "\"http://10.0.2.2:8080\"")
+            manifestPlaceholders["cleartext"] = "true"
+            ndk { abiFilters += "x86_64" }
         }
     }
 

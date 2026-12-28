@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -153,7 +154,10 @@ private fun ShiftPanel(state: CallManager.State) {
                 val other = state.copy(otherOctave = !state.otherOctave).gap
                 // With the same Sa on both sides there is nothing to choose.
                 if (state.shiftOn && (state.gap != 0 || state.otherOctave)) {
-                    TextButton(onClick = { CallManager.setOtherOctave(context, !state.otherOctave) }) {
+                    TextButton(
+                        onClick = { CallManager.setOtherOctave(context, !state.otherOctave) },
+                        contentPadding = PaddingValues(0.dp),
+                    ) {
                         Text(
                             "Use the ${if (other > state.gap) "higher" else "lower"} octave (${signed(other)})",
                             color = Stage.Text,

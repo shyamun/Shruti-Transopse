@@ -55,7 +55,7 @@ fun HomeScreen(
     onDismissMessage: () -> Unit,
     onEditProfile: () -> Unit,
     onLinkPasted: (ClassLink) -> Unit,
-    onJoin: (ClassLink, Role) -> Unit,
+    onJoin: (ClassLink, Role, studentName: String?) -> Unit,
     withMicrophone: (action: () -> Unit) -> Unit,
 ) {
     Column(
@@ -108,7 +108,7 @@ private fun Header(profile: Profile, onEdit: () -> Unit) {
 // ---- teacher ----
 
 @Composable
-private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role) -> Unit) {
+private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role, studentName: String?) -> Unit) {
     var server by remember { mutableStateOf(store.server) }
     var editingServer by remember { mutableStateOf(store.server.isEmpty()) }
     var students by remember { mutableStateOf(store.students) }
@@ -149,7 +149,7 @@ private fun TeacherHome(store: Store, profile: Profile, onJoin: (ClassLink, Role
                     TextButton(onClick = { removing = student }) { Text("Remove") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onJoin(linkFor(student), Role.TEACHER) }, modifier = Modifier.weight(1f)) {
+                    Button(onClick = { onJoin(linkFor(student), Role.TEACHER, student.name) }, modifier = Modifier.weight(1f)) {
                         Text("Start class")
                     }
                     OutlinedButton(onClick = { share(context, linkFor(student)) }, modifier = Modifier.weight(1f)) {
@@ -238,7 +238,7 @@ private fun share(context: Context, link: ClassLink) {
 // ---- student ----
 
 @Composable
-private fun StudentHome(lastClass: ClassLink?, onLinkPasted: (ClassLink) -> Unit, onJoin: (ClassLink, Role) -> Unit) {
+private fun StudentHome(lastClass: ClassLink?, onLinkPasted: (ClassLink) -> Unit, onJoin: (ClassLink, Role, studentName: String?) -> Unit) {
     var pasted by rememberSaveable { mutableStateOf("") }
     val found = remember(pasted) { ClassLink.parse(pasted) }
     if (lastClass != null) {
@@ -246,7 +246,7 @@ private fun StudentHome(lastClass: ClassLink?, onLinkPasted: (ClassLink) -> Unit
             PanelTitle("${lastClass.teacher}'s class")
             Note("They sing in ${lastClass.teacherSa.name}. You'll hear them in your own shruti.")
             Button(
-                onClick = { onJoin(lastClass, Role.STUDENT) },
+                onClick = { onJoin(lastClass, Role.STUDENT, null) },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             ) { Text("Join class") }
         }
