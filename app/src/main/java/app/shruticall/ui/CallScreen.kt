@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -68,11 +71,17 @@ fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
                     VideoView(it, mirror = true, modifier = Modifier.size(96.dp, 128.dp).clip(RoundedCornerShape(12.dp)))
                 }
             }
-            Spacer(Modifier.weight(1f))
-            VisitorWarning(state)
-            EchoWarning(state)
-            ShiftPanel(state)
-            Spacer(Modifier.padding(12.dp))
+            // This part scrolls when space is short, so that Mute and Leave are always in reach.
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                VisitorWarning(state)
+                EchoWarning(state)
+                ShiftPanel(state)
+            }
+            Spacer(Modifier.height(24.dp))
             Controls(state, onToggleCamera)
         }
     }
@@ -147,7 +156,6 @@ private fun Warning(text: String, color: Color = Stage.Card) {
     Surface(color = color, contentColor = Stage.Text, shape = RoundedCornerShape(12.dp)) {
         Text(text, Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
     }
-    Spacer(Modifier.padding(6.dp))
 }
 
 /** The heart of the screen: whose Sa is where, and the one switch that matters. */

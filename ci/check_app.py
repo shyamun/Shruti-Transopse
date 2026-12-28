@@ -442,15 +442,17 @@ async def eavesdropper(teacher):
     check("warns that someone without the link is there", await run(find, "Someone is connected without the class link.*", 40))
     await run(photo, "7-eavesdropper")
 
+    # One at a time: when both sing the same note, the phone takes the student for an echo of its speaker.
     teacher.singing = True
+    await asyncio.sleep(2)
+    from_teacher = clearness(await spy.listen(teacher.name), C3)
+    teacher.singing = False
     with Microphone(G3):
         await asyncio.sleep(2)
-        to_teacher, to_spy, from_teacher = await asyncio.gather(teacher.listen(), spy.listen(), spy.listen(teacher.name))
-    teacher.singing = False
-    good, bad, other = clearness(to_teacher, C3), clearness(to_spy, C3), clearness(from_teacher, C3)
-    check("the teacher hears the student clearly", good > 0.8, round(good, 2))
-    check("the eavesdropper gets only noise from the student", len(to_spy) and bad < 0.4, round(bad, 2))
-    check("and only noise from the teacher", len(from_teacher) and other < 0.4, round(other, 2))
+        to_teacher, to_spy = [clearness(x, C3) for x in await asyncio.gather(teacher.listen(), spy.listen())]
+    check("the teacher hears the student clearly", to_teacher > 0.8, round(to_teacher, 2))
+    check("the eavesdropper gets only noise from the student", 0 < to_spy < 0.4, round(to_spy, 2))
+    check("and only noise from the teacher", 0 < from_teacher < 0.4, round(from_teacher, 2))
     check("the eavesdropper sees no pictures", sum(spy.frames.values()) == 0, spy.frames)
     check("and reads no messages", not spy.messages, spy.messages)
 
@@ -482,6 +484,13 @@ async def uninvited(teacher):
     await priya.join()
     check("warns that someone else is in the class", await run(find, "Priya is also in this class.*", 20))
     await run(photo, "8-uninvited")
+    await run(shell, "settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+    await asyncio.sleep(3)
+    buttons = [await run(find, label, 8) for label in ("Mute", "Leave")]
+    check("Mute and Leave stay in reach with the phone on its side", all(b and b[2] < 1080 for b in buttons))
+    await run(photo, "8-on-its-side")
+    await run(shell, "settings put system user_rotation 0")
+    await asyncio.sleep(3)
     await priya.leave()
     check("and still says so after they leave", await run(find, "Priya opened this class link too.*", 10))
 
