@@ -23,6 +23,7 @@ RESULTS = ROOT / "check-results"
 WORK = pathlib.Path(tempfile.mkdtemp())
 CLIENT_ID, OWNER = "123-abc.apps.googleusercontent.com", "teacher@gmail.com"
 IMAGE = "https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img"
+SHIFT = 10000  # The virtual machine's port 443 is port 10443 here, because GitHub's computers use some ports themselves.
 failures = 0
 
 
@@ -36,10 +37,10 @@ def check(what, right, detail=""):
     print(f"{'ok  ' if right else 'FAIL'} {what}{f'  ({detail})' if detail and not right else ''}", flush=True)
 
 
-def stays_open(port):
+def stays_open(port, shift):
     """A connection to a closed port ends at once. The class server itself waits for the caller to say something."""
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+        with socket.create_connection(("127.0.0.1", port + shift), timeout=5) as connection:
             connection.settimeout(2)
             return connection.recv(1) != b""
     except TimeoutError:
@@ -48,12 +49,12 @@ def stays_open(port):
         return False
 
 
-def relay_answers():
+def relay_answers(shift):
     """Asks the relay on UDP port 443 "what is my address?", which is how every call starts."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.settimeout(2)
         for _ in range(3):
-            sock.sendto(struct.pack("!HHI", 1, 0, 0x2112A442) + os.urandom(12), ("127.0.0.1", 443))
+            sock.sendto(struct.pack("!HHI", 1, 0, 0x2112A442) + os.urandom(12), ("127.0.0.1", 443 + shift))
             try:
                 return sock.recv(200)[:2] == b"\x01\x01"
             except OSError:
@@ -61,18 +62,21 @@ def relay_answers():
     return False
 
 
-def look_at(host, authority, when):
-    web = lambda url: subprocess.run(
-        ["curl", "-sS", "-m", "10", "--cacert", authority, "--resolve", "*:443:127.0.0.1", "--resolve", "*:80:127.0.0.1", "-w", " %{http_code} %{redirect_url}", url],
-        text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+def look_at(host, authority, when, shift=0):
+    """Uses the server the way phones do. Its ports are this computer's ports plus [shift]."""
+    def web(url):
+        port = shift + (443 if url.startswith("https") else 80)
+        command = ["curl", "-sS", "-m", "10", "--cacert", authority, "--connect-to", f"::127.0.0.1:{port}", "-w", " %{http_code} %{redirect_url}", url]
+        return subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+
     about = web(f"https://{host}/about")
     check(f"{when}: the app can ask how to sign in", CLIENT_ID in about and " 200 " in about, about)
     check(f"{when}: the page shows the address", f"<code>{host}</code>" in web(f"https://{host}/"))
     check(f"{when}: port 80 leads to the safe page", f"https://{host}/" in web(f"http://{host}/"))
     joining = web(f"https://{host}/rtc/validate")
     check(f"{when}: nobody joins a class without a pass", " 401 " in joining, joining)
-    check(f"{when}: calls get through on TCP port 7881", stays_open(7881))
-    check(f"{when}: the relay answers on UDP port 443", relay_answers())
+    check(f"{when}: calls get through on TCP port 7881", stays_open(7881, shift))
+    check(f"{when}: the relay answers on UDP port 443", relay_answers(shift))
 
 
 def what_oracle_gives_the_server():
@@ -102,9 +106,9 @@ def in_a_virtual_machine():
     run("curl", "-fsSL", "-o", str(WORK / "ubuntu.img"), IMAGE)
     run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(WORK / "ubuntu.img"), str(WORK / "disk.qcow2"), "47G")
     run("cloud-localds", "--vendor-data", str(WORK / "vendor-data"), str(WORK / "seed.img"), str(WORK / "user-data"), str(WORK / "meta-data"))
-    ports = [f"hostfwd=tcp::{p}-:{p}" for p in (80, 443, 7880, 7881, 7890)] + [f"hostfwd=udp::{p}-:{p}" for p in (443, 7882)] + ["hostfwd=tcp:127.0.0.1:2222-:22"]
+    ports = [f"hostfwd=tcp:127.0.0.1:{p + SHIFT}-:{p}" for p in (22, 80, 443, 7880, 7881, 7890)] + [f"hostfwd=udp:127.0.0.1:{443 + SHIFT}-:443"]
     run(
-        "sudo", "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "2", "-m", "1024", "-display", "none", "-daemonize",
+        "qemu-system-x86_64", "-enable-kvm", "-cpu", "host", "-smp", "2", "-m", "1024", "-display", "none", "-daemonize",
         "-drive", f"file={WORK / 'disk.qcow2'},if=virtio", "-drive", f"file={WORK / 'seed.img'},if=virtio,format=raw",
         "-nic", ",".join(["user,model=virtio-net-pci", *ports]), "-serial", f"file:{RESULTS / 'machine.txt'}",
     )
@@ -115,7 +119,7 @@ def in_a_virtual_machine():
         until = time.time() + wait
         while True:
             answer = subprocess.run(
-                ["ssh", "-i", str(WORK / "key"), "-p", "2222", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                ["ssh", "-i", str(WORK / "key"), "-p", str(22 + SHIFT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                  "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5", "ubuntu@127.0.0.1", command],
                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if answer.returncode != 255 or time.time() > until:
@@ -131,8 +135,8 @@ def in_a_virtual_machine():
     check("its name comes from its public address", host == settings["PUBLIC_IP"].replace(".", "-") + ".sslip.io", str(settings))
     check("only the administrator can read its secrets", inside("stat -c '%a %U' /opt/shruti-call/.env") == "600 root")
     (WORK / "root.crt").write_text(inside("cat /usr/local/share/ca-certificates/class-server.crt"))
-    look_at(host, str(WORK / "root.crt"), "new")
-    check("what only the server may use is closed", not stays_open(7880) and not stays_open(7890))
+    look_at(host, str(WORK / "root.crt"), "new", SHIFT)
+    check("what only the server may use is closed", not stays_open(7880, SHIFT) and not stays_open(7890, SHIFT))
 
     again = inside("sudo /opt/shruti-call/setup.sh 2>&1")
     check("setting it up again changes nothing", f"use this address as your class server: {host}" in again, again[-600:])
@@ -146,7 +150,7 @@ def in_a_virtual_machine():
         time.sleep(2)
     while CLIENT_ID not in inside(f"curl -s --resolve {host}:443:127.0.0.1 https://{host}/about") and time.time() < until:
         time.sleep(2)
-    look_at(host, str(WORK / "root.crt"), "restarted")
+    look_at(host, str(WORK / "root.crt"), "restarted", SHIFT)
     time.sleep(60)
     print(inside("free -m; df -h / | tail -1; uptime; sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'; docker --version"))
     memory = inside("free -m").splitlines()[1].split()
