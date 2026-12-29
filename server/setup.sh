@@ -79,7 +79,10 @@ secret=$(saved LIVEKIT_API_SECRET)
 )
 
 say "Starting the class server"
-docker compose up -d --build --remove-orphans --quiet-pull
+# Not left to Docker Compose, because its newer versions refuse to build with the server's own network. Oracle's
+# firewall can get in the way of any other.
+docker build -q --network host -t shruti-call-passes passes
+docker compose up -d --remove-orphans --quiet-pull
 
 say "Waiting for its certificate"
 for _ in $(seq 60); do

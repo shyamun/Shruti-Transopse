@@ -9,10 +9,10 @@ on:
       part:
         description: What to check
         type: choice
-        options: [everything, app, server]
+        options: [everything, server, app with LiveKit Cloud, app with its own server]
 
 concurrency:
-  group: check
+  group: check ${{ inputs.part }}
   cancel-in-progress: true
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
   # Sets up a class server from nothing: in a virtual machine the way Oracle Cloud does it, and on an Arm computer,
   # because most of Oracle's free servers have an Arm processor.
   server:
-    if: inputs.part != 'app'
+    if: ${{ !startsWith(inputs.part, 'app') }}
     strategy:
       fail-fast: false
       matrix:
@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        classes: [cloud, own]
+        classes: ${{ fromJSON(endsWith(inputs.part, 'Cloud') && '["cloud"]' || endsWith(inputs.part, 'own server') && '["own"]' || '["cloud", "own"]') }}
     name: app (${{ matrix.classes == 'own' && 'own class server' || 'LiveKit Cloud' }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -102,7 +102,9 @@ jobs:
           script: python3 ci/${{ matrix.classes == 'own' && 'check_own_server' || 'check_app' }}.py
       - name: Keep the server's log
         if: always()
-        run: for name in $(docker ps -aq); do docker logs "$name"; done > check-results/server.txt 2>&1
+        run: |
+          mkdir -p check-results
+          for name in $(docker ps -aq); do docker logs "$name"; done > check-results/server.txt 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -35,7 +35,8 @@ services:
   # Checks Google sign-ins and hands out passes to classes.
   passes:
     container_name: passes
-    build: { context: passes, network: host }
+    image: shruti-call-passes # setup.sh makes it from the passes folder
+    pull_policy: never
     network_mode: host
     restart: unless-stopped
     logging: *logging
