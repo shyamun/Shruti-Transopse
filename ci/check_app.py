@@ -19,6 +19,7 @@ import time
 import traceback
 import wave
 import xml.etree.ElementTree as ET
+from contextlib import aclosing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -294,7 +295,7 @@ class Caller:
         self.reset()
 
     def reset(self):
-        self.messages, self.heard, self.seen, self.jobs, self.film = [], {}, {}, [], None
+        self.messages, self.heard, self.seen, self.jobs, self.listeners, self.film = [], {}, {}, [], {}, None
         self.singing = False
         self.room = rtc.Room()
         self.room.on("data_received", self._message)
@@ -311,7 +312,7 @@ class Caller:
         self.hello()
 
     async def leave(self):
-        for job in filter(None, [*self.jobs, self.film]):
+        for job in filter(None, [*self.jobs, *self.listeners.values(), self.film]):
             job.cancel()
         await self.room.disconnect()
         self.reset()
@@ -343,19 +344,29 @@ class Caller:
         await self.room.local_participant.unpublish_track(self.camera.sid)
 
     def _track(self, track, _, person):
+        """Listens to someone's microphone or watches their camera, from now on only this one.
+
+        When they come back later, the sound of the new call reaches whoever listened to the old one as well. All of
+        them would write it down, so that every bit of it would be there several times.
+        """
+        which = person.identity, track.kind
+        if which in self.listeners:
+            self.listeners[which].cancel()
         listen = self._record if track.kind == rtc.TrackKind.KIND_AUDIO else self._watch
-        self.jobs.append(asyncio.create_task(listen(track, person.identity)))
+        self.listeners[which] = asyncio.create_task(listen(track, person.identity))
 
     async def _record(self, track, who):
-        async for event in rtc.AudioStream(track, sample_rate=RATE, num_channels=1):
-            frame = np.frombuffer(event.frame.data, dtype=np.int16).astype(np.float32) / 32768
-            self.heard[who] = np.concatenate([self.heard.get(who, frame[:0])[-4 * RATE :], frame])
+        async with aclosing(rtc.AudioStream(track, sample_rate=RATE, num_channels=1)) as sound:
+            async for event in sound:
+                frame = np.frombuffer(event.frame.data, dtype=np.int16).astype(np.float32) / 32768
+                self.heard[who] = np.concatenate([self.heard.get(who, frame[:0])[-4 * RATE :], frame])
 
     async def _watch(self, track, who):
-        async for event in rtc.VideoStream(track, format=rtc.VideoBufferType.RGB24):
-            frame = event.frame
-            picture = Image.frombytes("RGB", (frame.width, frame.height), bytes(frame.data)).convert("L").resize((64, 36))
-            self.seen.setdefault(who, []).append(np.asarray(picture, dtype=np.float64))
+        async with aclosing(rtc.VideoStream(track, format=rtc.VideoBufferType.RGB24)) as film:
+            async for event in film:
+                frame = event.frame
+                picture = Image.frombytes("RGB", (frame.width, frame.height), bytes(frame.data)).convert("L").resize((64, 36))
+                self.seen.setdefault(who, []).append(np.asarray(picture, dtype=np.float64))
 
     def _message(self, packet):
         if packet.topic != "shruti":
