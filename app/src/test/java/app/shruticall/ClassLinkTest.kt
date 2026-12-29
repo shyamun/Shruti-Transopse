@@ -45,6 +45,14 @@ class ClassLinkTest {
     }
 
     @Test
+    fun `still opens if it was sent long ago`() {
+        // Written out here, because students keep their link for years. If this fails, those links have stopped working.
+        val sent = "https://example.github.io/shruti-call/#r=kxw-7mpd-rte&k=Ab3dEf6hIj9kLm2nOp5qRs&s=shruti-call-1a2b3c" +
+            "&t=Smt.+Lakshmi+%26+Co%2C+%E0%B2%B2%E0%B2%95%E0%B3%8D%E0%B2%B7%E0%B3%8D%E0%B2%AE%E0%B2%BF&sa=1"
+        assertEquals(link, ClassLink.parse(sent))
+    }
+
+    @Test
     fun `is found inside a whole message`() {
         val message = "Namaste!\nJoin my music class: ${link.toUrl("https://example.github.io/shruti-call/")}\nSee you at 5"
         assertEquals(link, ClassLink.parse(message))
