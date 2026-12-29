@@ -75,7 +75,7 @@ fun ServerSetup(current: String, onDone: (server: String) -> Unit) {
                 problem = null
             }
         } else {
-            Note("Free for as many classes as you like. Setting it up takes about half an hour, on a computer.")
+            Note("Free for as many classes as you like. Setting it up takes about half an hour, and is easiest on a computer.")
             Step(1, "Set up your server.")
             Page("Open the guide", BuildConfig.SERVER_GUIDE)
             Step(2, "Type its address here.")

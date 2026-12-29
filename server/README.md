@@ -6,8 +6,13 @@ and on Oracle Cloud's free plan it costs nothing either. Setting it up takes abo
 After that, people sign in to the app with Google one time. The app keeps the sign-in, so from then on a class
 opens with one tap.
 
-You need a computer, a Google account, and a bank card. Oracle uses the card to check who you are, and says it won't
-charge it unless you upgrade your account yourself.
+You need a Google account, a bank card, and an authenticator app on your phone, such as Google Authenticator. Oracle
+uses the card to check who you are, and says it won't charge it unless you upgrade your account yourself. It refuses
+prepaid cards.
+
+Everything happens on web pages, without typing a single command. That's easiest on a computer. On a phone, use Chrome,
+switch on **Desktop site** in its menu and hold the phone sideways. If a page won't work there, do that step on a
+computer.
 
 ## 1. Tell Google about the app
 
@@ -37,6 +42,10 @@ someone's name and email address.
 2. Press this button and sign in:
 
    [![Deploy to Oracle Cloud](https://oci-resourcemanager-plugin.plugins.oci.oraclecloud.com/latest/deploy-to-oracle-cloud.svg)](https://cloud.oracle.com/resourcemanager/stacks/create?zipUrl=https://github.com/shyamun/Shruti-Transopse/releases/download/test-build/oracle-server.zip)
+
+   The first time, Oracle wants a second step besides your password. Press **Enable Secure Verification**, choose
+   **Mobile App**, and tick the box for offline mode or another authenticator app. Then scan the code with your
+   authenticator app. If the code is on the same phone, choose to enter the key by hand, and copy it into the app.
 
 3. Accept Oracle's terms and press **Next**. Paste the client ID from Google, type the Google address you sign in to
    the app with, and press **Next**.
