@@ -176,6 +176,7 @@ async def a_student_gets_the_link():
     check("a student signs in too", await run(find, "Ananya K", 30))
     await run(tap, "G, 5 kattai")
     await run(tap, "Higher voice", 25, True)
+    await run(photo, "3-about-you")
     await run(tap, "Save", 25, True)
     attempt = await arrives("Waiting for your teacher")
     check("and then the class starts by itself", attempt, f"attempt {attempt}")

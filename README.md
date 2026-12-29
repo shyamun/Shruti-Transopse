@@ -93,9 +93,9 @@ The build also packs the class server for the button in its guide. To give the a
 start, write its address after `classServer=` in `gradle.properties`.
 
 "Check the app and the server" uses the whole app on emulators in real calls, sings to it and checks what
-both sides hear, once with LiveKit Cloud's kind of server and once with one of its own. It also sets up
-class servers from nothing. It is slow, so run it when a change touches any of that: open Actions, pick it
-and press Run workflow. The scripts are in `ci/`.
+both sides hear: with LiveKit Cloud's kind of server, with one of its own, and in many classes in a row
+whose network comes and goes. It also sets up class servers from nothing. It is slow, so run it when a
+change touches any of that: open Actions, pick it and press Run workflow. The scripts are in `ci/`.
 
 ## Before this goes beyond testing
 

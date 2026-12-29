@@ -76,6 +76,8 @@ everyone sees, teachers have no address to type, and class links open the app wi
 
 - **It can't listen.** Sound, video and messages are locked with the key in the class link, and that key never
   reaches the server. The server does see when a class happens, and the internet address and model of both phones.
+  Someone who got into your server could change the page that class links open so that it gives the keys away, so
+  look after your Oracle account.
 - **What it keeps.** The Google addresses of the teachers you add, because you have to see who they are, and which
   classes are theirs. Of everyone else it keeps a mark that can't be turned back into an address. "Delete account" in
   the app removes a person from all of this. Its log notes when phones joined, their model and most of their internet
