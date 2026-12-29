@@ -305,7 +305,7 @@ class Teachers(Case):
 
     async def test_an_address_google_does_not_run_cannot_teach(self):
         for email, more, can_teach in (
-            ("ravi@nitk.example", {"hd": "nitk.example"}, True),
+            ("ravi@college.example", {"hd": "college.example"}, True),
             ("ravi@mail.example", {}, False),
             ("ravi@school.example", {"hd": "school.example", "email_verified": False}, False),
         ):
