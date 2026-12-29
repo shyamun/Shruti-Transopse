@@ -68,8 +68,6 @@ def trust_the_server():
     root.write_text(subprocess.check_output(["sudo", "cat", "/usr/local/share/ca-certificates/class-server.crt"], text=True))
     name = subprocess.check_output(["openssl", "x509", "-subject_hash_old", "-noout", "-in", root], text=True).strip() + ".0"
     folder = "/data/misc/user/0/cacerts-added"
-    adb("root")
-    time.sleep(4)
     adb("push", str(root), f"/data/local/tmp/{name}")
     print(shell(
         f"mkdir -p {folder} && cp /data/local/tmp/{name} {folder}/ && chown -R system:system {folder} && "

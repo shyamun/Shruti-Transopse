@@ -9,7 +9,7 @@ on:
       part:
         description: What to check
         type: choice
-        options: [everything, server, app with LiveKit Cloud, app with its own server]
+        options: [everything, server, app with LiveKit Cloud, app with its own server, app on a bad network]
 
 concurrency:
   group: check ${{ inputs.part }}
@@ -53,14 +53,15 @@ jobs:
           name: check-results-server-${{ matrix.way }}
           path: check-results
 
-  # Uses the app on an emulator: once with classes on LiveKit Cloud, and once with a class server of its own.
+  # Uses the app on an emulator: once with classes on LiveKit Cloud, once with a class server of its own, and once in one
+  # class after the other, with a network that comes and goes.
   app:
     if: inputs.part != 'server'
     strategy:
       fail-fast: false
       matrix:
-        classes: ${{ fromJSON(endsWith(inputs.part, 'Cloud') && '["cloud"]' || endsWith(inputs.part, 'own server') && '["own"]' || '["cloud", "own"]') }}
-    name: app (${{ matrix.classes == 'own' && 'own class server' || 'LiveKit Cloud' }})
+        use: ${{ fromJSON(endsWith(inputs.part, 'Cloud') && '["cloud"]' || endsWith(inputs.part, 'own server') && '["own"]' || endsWith(inputs.part, 'network') && '["network"]' || '["cloud", "own", "network"]') }}
+    name: app (${{ matrix.use == 'own' && 'own class server' || matrix.use == 'network' && 'bad network' || 'LiveKit Cloud' }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -75,10 +76,10 @@ jobs:
       - name: Get what the check needs
         run: pip install -q livekit livekit-api numpy pillow grpcio-tools cryptography
       - name: Start a LiveKit server
-        if: matrix.classes == 'cloud'
+        if: matrix.use != 'own'
         run: docker run -d --name livekit --network host livekit/livekit-server --dev --bind 0.0.0.0 --node-ip "$(hostname -I | cut -d' ' -f1)"
       - name: Set up a class server
-        if: matrix.classes == 'own'
+        if: matrix.use == 'own'
         run: |
           cp -r server /tmp/server
           cp ci/server/certificates.caddy ci/server/compose.override.yaml /tmp/server
@@ -99,7 +100,7 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -grpc 8554
-          script: python3 ci/${{ matrix.classes == 'own' && 'check_own_server' || 'check_app' }}.py
+          script: python3 ci/${{ matrix.use == 'own' && 'check_own_server' || matrix.use == 'network' && 'check_connection' || 'check_app' }}.py
       - name: Keep the server's log
         if: always()
         run: |
@@ -108,5 +109,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-results-${{ matrix.classes }}
+          name: check-results-${{ matrix.use }}
           path: check-results

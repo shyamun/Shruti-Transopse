@@ -415,7 +415,10 @@ async def comes_in(teacher):
         if await teacher.told(type="hello", role="STUDENT", sa=19, seconds=30):
             return attempt
         await run(photo, f"no-connection-{attempt}")
-        await run(tap, "Leave", 3)
+        if await run(find, "Leave", 3):
+            await run(tap, "Leave")
+        elif await run(find, "OK", 3):
+            await run(tap, "OK")
         await asyncio.sleep(3)
         await run(tap, "Join class")
 
@@ -449,16 +452,21 @@ async def picture_of(colour, seconds=12):
         await asyncio.sleep(1)
 
 
-async def student_class(teacher):
-    await open_link()
-    check("first launch asks for your shruti", await run(find, "Welcome to Shruti Call") and await run(find, "Where is your Sa\\?", 5))
-    await run(photo, "1-first-launch")
+async def set_up_student():
+    """Fills in what a new student is asked for."""
     await run(type_into, "Your name", "Ananya")
     await run(tap, "G, 5 kattai")
     await run(tap, "Higher voice", 25, True)
     await run(photo, "2-shruti")
-    teacher.messages.clear()
     await run(tap, "Save", 25, True)
+
+
+async def student_class(teacher):
+    await open_link()
+    check("first launch asks for your shruti", await run(find, "Welcome to Shruti Call") and await run(find, "Where is your Sa\\?", 5))
+    await run(photo, "1-first-launch")
+    teacher.messages.clear()
+    await set_up_student()
     attempt = await comes_in(teacher)
     check("then the link joins the class by itself", attempt, f"attempt {attempt}")
     check("and the teacher sees who it is", await teacher.told(type="hello", name="Ananya", sa=19))
@@ -626,8 +634,6 @@ async def in_the_background(teacher):
     await asyncio.sleep(1)
     await speaker(C3, "then the teacher sounds as sung, off the screen too")
 
-    await run(adb, "root")
-    await asyncio.sleep(4)
     await run(shell, f"am broadcast -n {APP}/.widget.ShiftWidget -a app.shruticall.WIDGET_TOGGLE")
     await asyncio.sleep(1)
     await speaker(G3, "the widget's tap switches back")
@@ -880,6 +886,8 @@ def start(*apps):
     """Gets the emulator ready."""
     for app in apps:
         print(adb("install", "-r", "-g", app))
+    adb("root")  # to press the widget's button, and to look into the app's own files
+    time.sleep(4)
     adb("logcat", "-c")
     shell("settings put global hide_error_dialogs 1")  # a slow launcher must not cover the app
     shell("svc wifi disable")  # the emulator's make-believe Wi-Fi drops calls that its mobile data carries fine
