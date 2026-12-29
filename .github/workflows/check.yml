@@ -53,8 +53,14 @@ jobs:
           name: check-results-server-${{ matrix.way }}
           path: check-results
 
+  # Uses the app on an emulator: once with classes on LiveKit Cloud, and once with a class server of its own.
   app:
     if: inputs.part != 'server'
+    strategy:
+      fail-fast: false
+      matrix:
+        classes: [cloud, own]
+    name: app (${{ matrix.classes == 'own' && 'own class server' || 'LiveKit Cloud' }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -65,11 +71,20 @@ jobs:
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
       - name: Build the app for the emulator
-        run: ./gradlew --no-daemon assembleCheck assembleCheckTeacher
+        run: ./gradlew --no-daemon assembleCheck assembleCheckTeacher "-PclassServer=$(hostname -I | cut -d' ' -f1 | tr . -).sslip.io"
+      - name: Get what the check needs
+        run: pip install -q livekit livekit-api numpy pillow grpcio-tools cryptography
       - name: Start a LiveKit server
+        if: matrix.classes == 'cloud'
+        run: docker run -d --name livekit --network host livekit/livekit-server --dev --bind 0.0.0.0 --node-ip "$(hostname -I | cut -d' ' -f1)"
+      - name: Set up a class server
+        if: matrix.classes == 'own'
         run: |
-          docker run -d --name livekit --network host livekit/livekit-server --dev --bind 0.0.0.0 --node-ip "$(hostname -I | cut -d' ' -f1)"
-          pip install -q livekit livekit-api numpy pillow grpcio-tools
+          cp -r server /tmp/server
+          cp ci/server/certificates.caddy ci/server/compose.override.yaml /tmp/server
+          sudo ci/server/trust.sh &
+          sudo PUBLIC_IP="$(hostname -I | cut -d' ' -f1)" /tmp/server/setup.sh 123-abc.apps.googleusercontent.com lakshmi.rao@gmail.com
+          sudo sed -n 's/^LIVEKIT_API_KEY=/LIVEKIT_KEY=/p; s/^LIVEKIT_API_SECRET=/LIVEKIT_SECRET=/p' /tmp/server/.env >> "$GITHUB_ENV"
       - name: Let the emulator use hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -84,12 +99,12 @@ jobs:
           profile: pixel_6
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -grpc 8554
-          script: python3 ci/check_app.py
+          script: python3 ci/${{ matrix.classes == 'own' && 'check_own_server' || 'check_app' }}.py
       - name: Keep the server's log
         if: always()
-        run: docker logs livekit > check-results/server.txt 2>&1
+        run: for name in $(docker ps -aq); do docker logs "$name"; done > check-results/server.txt 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-results
+          name: check-results-${{ matrix.classes }}
           path: check-results

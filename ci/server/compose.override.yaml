@@ -1,0 +1,5 @@
+# For the checks: ci/check_own_server.py stands in for Google. Docker Compose adds this to compose.yaml by itself.
+services:
+  passes:
+    environment:
+      GOOGLE_KEYS: http://127.0.0.1:9100/keys
