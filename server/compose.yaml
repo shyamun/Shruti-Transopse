@@ -1,0 +1,73 @@
+# The whole class server. setup.sh writes the values in ${...} to a file called .env, then starts this.
+name: shruti-call
+
+services:
+  # Carries the calls. It passes on sound and pictures that only the two phones can unlock.
+  livekit:
+    container_name: livekit
+    image: livekit/livekit-server:v1.14.1
+    network_mode: host
+    restart: unless-stopped
+    logging: &logging
+      options: { max-size: 10m, max-file: "3" }
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+      LIVEKIT_CONFIG: |
+        port: 7880
+        bind_addresses: [127.0.0.1]
+        rtc:
+          node_ip: ${PUBLIC_IP}
+          udp_port: 7882
+          tcp_port: 7881
+          # Cloud servers don't have their public address themselves, and some can't reach it from inside.
+          # The relay below runs on the same machine, so let it use the inside address.
+          advertise_internal_ip: true
+        # For networks that block most ports, such as many schools: the same call, relayed through port 443.
+        turn:
+          enabled: true
+          domain: turn.${HOST}
+          udp_port: 443
+          tls_port: 5349
+          external_tls: true
+          proxy_protocol: true
+          allow_restricted_peer_cidrs: [${PRIVATE_IP}/32]
+
+  # Checks Google sign-ins and hands out passes to classes.
+  passes:
+    container_name: passes
+    build: { context: passes, network: host }
+    network_mode: host
+    restart: unless-stopped
+    logging: *logging
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      HOST: ${HOST}
+      OWNER: ${OWNER}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      DATABASE: /data/passes.db
+    volumes: [passes:/data]
+
+  # The front door on ports 80 and 443. It gets the certificates and keeps them fresh.
+  caddy:
+    container_name: caddy
+    image: livekit/caddyl4:v2.11.3
+    command: run --config /etc/caddy/Caddyfile --adapter caddyfile
+    network_mode: host
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      HOST: ${HOST}
+      OWNER: ${OWNER}
+      XDG_DATA_HOME: /data
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./certificates.caddy:/etc/caddy/certificates.caddy:ro
+      - caddy:/data
+
+volumes:
+  passes:
+  caddy:

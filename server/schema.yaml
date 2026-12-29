@@ -1,0 +1,78 @@
+# The form that Oracle Cloud shows for oracle.tf.
+title: Shruti Call class server
+description: A free server for one-to-one music classes. It checks who signs in with Google and carries the calls, which it can't hear or see.
+informationalText: >-
+  When the job has finished, wait about five minutes, then open the class server page.
+  Its address is what you type into the app.
+schemaVersion: 1.1.0
+version: "20261229"
+locale: en
+
+variableGroups:
+  - title: Your class server
+    variables: [google_client_id, owner]
+  - title: Only if Oracle says "Out of host capacity"
+    variables: [server_type, data_centre]
+  - title: Only for experts
+    variables: [ssh_key]
+  - title: Filled in by Oracle
+    visible: false
+    variables: [tenancy_ocid, compartment_ocid, region]
+
+variables:
+  google_client_id:
+    title: Google client ID
+    description: The client ID of the "Web application" that you made in Google Cloud. It ends in .apps.googleusercontent.com.
+    type: string
+    required: true
+    pattern: ^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$
+  owner:
+    title: Your Google address
+    description: >-
+      The Gmail address you sign in to the app with. It lets you teach, and add other teachers in the app.
+      Let's Encrypt and ZeroSSL get it too, because they make the server's security certificates.
+    type: string
+    required: true
+    pattern: ^[^@\s]+@[^@\s]+\.[^@\s]+$
+  server_type:
+    title: Type of server
+    description: Both are free. If one is out of capacity, choose the other and run Apply again.
+    type: enum
+    required: true
+    enum: [VM.Standard.A1.Flex, VM.Standard.E2.1.Micro]
+    default: VM.Standard.A1.Flex
+  data_centre:
+    title: Data centre
+    description: Some regions have three. If the first is out of capacity, try 2 or 3.
+    type: integer
+    required: true
+    minimum: 1
+    maximum: 3
+    default: 1
+  ssh_key:
+    title: SSH public key
+    description: Lets you log in to the server as "ubuntu". Leave it empty if you don't know what this is.
+    type: string
+    required: false
+  tenancy_ocid:
+    type: string
+  compartment_ocid:
+    type: string
+  region:
+    type: string
+
+outputGroups:
+  - title: Your class server
+    outputs: [class_server, class_server_page]
+
+outputs:
+  class_server:
+    title: Address for the app
+    type: copyableString
+    visible: true
+  class_server_page:
+    title: Class server page
+    type: link
+    visible: true
+
+primaryOutputButton: class_server_page

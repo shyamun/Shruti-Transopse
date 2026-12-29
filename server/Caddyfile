@@ -1,0 +1,37 @@
+{
+	key_type p384
+	servers :443 {
+		# HTTP/3 would take UDP port 443, which the relay uses.
+		protocols h1 h2
+		listener_wrappers {
+			# Connections for turn.HOST go to LiveKit's relay. Everything else is for the sites below.
+			layer4 {
+				@relay tls sni turn.{$HOST}
+				route @relay {
+					tls
+					proxy {
+						proxy_protocol v2
+						upstream 127.0.0.1:5349
+					}
+				}
+			}
+			tls
+		}
+	}
+}
+
+import certificates.caddy
+
+{$HOST} {
+	import main_certificate
+	# Only what phones need. The rest of LiveKit's address space can end calls and list people.
+	@livekit path /rtc /rtc/*
+	reverse_proxy @livekit 127.0.0.1:7880
+	reverse_proxy 127.0.0.1:7890
+}
+
+# This is here so that Caddy gets a certificate for the relay.
+turn.{$HOST} {
+	import relay_certificate
+	abort
+}

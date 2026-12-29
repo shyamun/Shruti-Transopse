@@ -1,0 +1,26 @@
+# Where the two certificates come from. Both are free, and Caddy renews them by itself.
+
+(main_certificate) {
+	tls {
+		issuer acme # Let's Encrypt
+		import zerossl # if that doesn't work
+	}
+}
+
+# Android accepts Let's Encrypt, but the part of the app that carries the call has its own, shorter list of
+# authorities. Let's Encrypt isn't on it. USERTrust is, and it vouches for ZeroSSL.
+(relay_certificate) {
+	tls {
+		import zerossl
+	}
+}
+
+(zerossl) {
+	issuer acme {
+		dir https://acme.zerossl.com/v2/DV90
+		email {$OWNER} # ZeroSSL doesn't work without one
+		preferred_chains {
+			any_common_name "USERTrust ECC Certification Authority" "USERTrust RSA Certification Authority"
+		}
+	}
+}

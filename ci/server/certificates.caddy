@@ -1,0 +1,8 @@
+# For the checks: certificates that the server makes itself. Real authorities only give one to a server they can reach.
+(main_certificate) {
+	tls internal
+}
+
+(relay_certificate) {
+	tls internal
+}

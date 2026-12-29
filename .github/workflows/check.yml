@@ -1,10 +1,15 @@
-name: Check on an emulator
+name: Check the app and the server
 
 # Slow, so it runs only when asked for: push to the "check" branch, or press Run workflow.
 on:
   push:
     branches: [check]
   workflow_dispatch:
+    inputs:
+      part:
+        description: What to check
+        type: choice
+        options: [everything, app, server]
 
 concurrency:
   group: check
@@ -14,7 +19,40 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # Sets up a class server from nothing: in a virtual machine the way Oracle Cloud does it, and on an Arm computer,
+  # because most of Oracle's free servers have an Arm processor.
+  server:
+    if: inputs.part != 'app'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: ubuntu-24.04, way: machine }
+          - { on: ubuntu-24.04-arm, way: here }
+    name: server (${{ matrix.way == 'here' && 'Arm' || 'Intel, as on Oracle Cloud' }})
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the program that hands out passes
+        run: |
+          docker build -q -t passes server/passes
+          docker run --rm -v "$PWD/server/passes:/tests:ro" -w /tests passes python -m unittest
+      - name: Get what a virtual machine needs
+        if: matrix.way == 'machine'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+      - name: Set up a server and use it
+        run: python3 ci/check_server.py ${{ matrix.way }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check-results-server-${{ matrix.way }}
+          path: check-results
+
+  app:
+    if: inputs.part != 'server'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
