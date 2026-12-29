@@ -4,7 +4,7 @@
 #   sudo ./setup.sh <Google web client ID> <your Google address> [<server name>]
 #
 # Without a server name it takes one that works straight away, such as 203-0-113-5.sslip.io for 203.0.113.5.
-# A name of your own has to point to this server first.
+# A name of your own has to point to this server first, and so does the same name with "turn." in front.
 set -euo pipefail
 cd "$(dirname "$0")"
 

@@ -23,13 +23,30 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      - name: Test the program that hands out passes
+        run: |
+          docker build -q -t passes server/passes
+          docker run --rm -v "$PWD/server/passes:/tests:ro" -w /tests passes python -m unittest
       - name: Test and build
         run: ./gradlew --no-daemon testReleaseUnitTest assembleRelease
+      - name: Check that the app, the class server and the class link page still fit together
+        run: |
+          cmp docs/index.html server/passes/join.html
+          cp app/build/outputs/apk/release/app-release.apk shruti-call.apk
+          key=$("$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/apksigner" verify --print-certs shruti-call.apk |
+            sed -n 's/.* certificate SHA-256 digest: //p' | head -1 | fold -w2 | paste -sd: | tr a-f A-F)
+          grep -F "[\"${key:?}\"]" server/passes/passes.py
+      - name: Pack the class server for Oracle Cloud
+        run: git archive --format=zip -o oracle-server.zip HEAD:server
       - name: Publish the test build
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            The newest test build. Download shruti-call.apk on an Android phone and open it.
+
+            oracle-server.zip is what the button in the class server guide installs.
         run: |
-          cp app/build/outputs/apk/release/app-release.apk shruti-call.apk
-          gh release view test-build >/dev/null 2>&1 || gh release create test-build \
-            --prerelease --title "Test build" --notes "The newest test build. Download shruti-call.apk on an Android phone and open it."
-          gh release upload test-build shruti-call.apk --clobber
+          gh release edit test-build --notes "$NOTES" ||
+            gh release create test-build --prerelease --title "Test build" --notes "$NOTES"
+          gh release upload test-build shruti-call.apk oracle-server.zip --clobber
