@@ -68,10 +68,10 @@ class Store(context: Context) {
         get() = prefs.getString("lastClass", null)?.let(ClassLink::parse)
         set(value) = prefs.edit().putString("lastClass", value?.toUrl("")).apply()
 
-    /** Whether the other person's voice is transposed. If not, it's the original. */
+    /** Whether the other person's voice is transposed in the class now or the next one. If not, it's the original. */
     var transposed: Boolean
-        get() = prefs.getBoolean("shiftOn", true)
-        set(value) = prefs.edit().putBoolean("shiftOn", value).apply()
+        get() = prefs.getBoolean("transposed", true)
+        set(value) = prefs.edit().putBoolean("transposed", value).apply()
 
     var otherOctave: Boolean
         get() = prefs.getBoolean("otherOctave", false)
