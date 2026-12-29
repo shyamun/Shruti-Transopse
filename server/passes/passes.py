@@ -119,6 +119,7 @@ class Passes:
             web.post("/signin", self.signin),
             web.post("/signout", self.signout),
             web.post("/forget", self.forget),
+            web.post("/open", self.open),
             web.post("/pass", self.give_pass),
             web.post("/close", self.close),
             web.get("/teachers", self.teachers),
@@ -195,6 +196,21 @@ class Passes:
         return web.json_response({})
 
     # ---- classes ----
+
+    async def open(self, request):
+        """Opens a teacher's classes, so that students can join from now on. The app asks this each time it starts."""
+        _, address = self.person(request)
+        try:
+            rooms = (await request.json())["rooms"]
+            right = isinstance(rooms, list) and all(ROOM.fullmatch(room) for room in rooms)
+        except (ValueError, KeyError, TypeError):
+            right = False
+        if not right:
+            raise refusal(400, "bad_request")
+        if not self.is_teacher(address):
+            raise refusal(403, "not_a_teacher")
+        self.db.executemany("INSERT OR IGNORE INTO classes VALUES (?, ?)", [(room, address) for room in rooms])
+        return web.json_response({})
 
     async def give_pass(self, request):
         account, address = self.person(request)

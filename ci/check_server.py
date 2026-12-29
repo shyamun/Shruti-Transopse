@@ -37,14 +37,28 @@ def check(what, right, detail=""):
     print(f"{'ok  ' if right else 'FAIL'} {what}{f'  ({detail})' if detail and not right else ''}", flush=True)
 
 
-def stays_open(port, shift):
-    """A connection to a closed port ends at once. The class server itself waits for the caller to say something."""
+def calls_get_in(port):
+    """LiveKit waits for a caller to speak first, and hangs up on nonsense. A port that is closed hangs up at once,
+    and one that the firewall blocks never does."""
     try:
-        with socket.create_connection(("127.0.0.1", port + shift), timeout=5) as connection:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
             connection.settimeout(2)
+            try:
+                connection.recv(1)
+                return False
+            except TimeoutError:
+                connection.sendall(b"\0\x04what")
+            connection.settimeout(10)
+            return connection.recv(1) == b""
+    except OSError:
+        return False
+
+
+def web_page_on(port):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+            connection.sendall(b"GET / HTTP/1.0\r\n\r\n")
             return connection.recv(1) != b""
-    except TimeoutError:
-        return True
     except OSError:
         return False
 
@@ -75,7 +89,7 @@ def look_at(host, authority, when, shift=0):
     check(f"{when}: port 80 leads to the safe page", f"https://{host}/" in web(f"http://{host}/"))
     joining = web(f"https://{host}/rtc/validate")
     check(f"{when}: nobody joins a class without a pass", " 401 " in joining, joining)
-    check(f"{when}: calls get through on TCP port 7881", stays_open(7881, shift))
+    check(f"{when}: calls get through on TCP port 7881", calls_get_in(7881 + shift))
     check(f"{when}: the relay answers on UDP port 443", relay_answers(shift))
 
 
@@ -134,9 +148,10 @@ def in_a_virtual_machine():
     host = settings["HOST"]
     check("its name comes from its public address", host == settings["PUBLIC_IP"].replace(".", "-") + ".sslip.io", str(settings))
     check("only the administrator can read its secrets", inside("stat -c '%a %U' /opt/shruti-call/.env") == "600 root")
-    (WORK / "root.crt").write_text(inside("cat /usr/local/share/ca-certificates/class-server.crt"))
+    (WORK / "root.crt").write_text(inside("sudo cat /usr/local/share/ca-certificates/class-server.crt"))
     look_at(host, str(WORK / "root.crt"), "new", SHIFT)
-    check("what only the server may use is closed", not stays_open(7880, SHIFT) and not stays_open(7890, SHIFT))
+    check("what only the server may use is closed", not web_page_on(7880 + SHIFT) and not web_page_on(7890 + SHIFT))
+    check("the server itself can use it", "OK" in inside("curl -s http://127.0.0.1:7880/"))
 
     again = inside("sudo /opt/shruti-call/setup.sh 2>&1")
     check("setting it up again changes nothing", f"use this address as your class server: {host}" in again, again[-600:])
@@ -151,7 +166,7 @@ def in_a_virtual_machine():
     while CLIENT_ID not in inside(f"curl -s --resolve {host}:443:127.0.0.1 https://{host}/about") and time.time() < until:
         time.sleep(2)
     look_at(host, str(WORK / "root.crt"), "restarted", SHIFT)
-    time.sleep(60)
+    time.sleep(20)
     print(inside("free -m; df -h / | tail -1; uptime; sudo docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'; docker --version"))
     memory = inside("free -m").splitlines()[1].split()
     print(f"Memory in use: {int(memory[1]) - int(memory[6])} MB")

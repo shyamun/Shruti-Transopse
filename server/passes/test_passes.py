@@ -57,6 +57,7 @@ class Case(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.close()
         await self.others.close()
+        self.passes.db.close()
         logging.disable(logging.NOTSET)
 
     async def google(self, _):
@@ -172,9 +173,9 @@ class SigningIn(Case):
         await self.refused(401, "signed_out", self.join(unused))
 
     async def test_nobody_gets_in_without_signing_in(self):
-        for method, path in (("POST", "/pass"), ("POST", "/close"), ("GET", "/teachers"), ("POST", "/forget"), ("POST", "/signout")):
+        for method, path in (("POST", "/pass"), ("POST", "/open"), ("POST", "/close"), ("GET", "/teachers"), ("POST", "/forget"), ("POST", "/signout")):
             for session in (None, "made-up"):
-                await self.refused(401, "signed_out", self.ask(method, path, session))
+                await self.refused(401, "signed_out", self.ask(method, path, session, rooms=[]))
 
 
 class Classes(Case):
@@ -186,6 +187,32 @@ class Classes(Case):
         await self.refused(404, "not_opened", self.join(self.student))
         self.assertEqual((await self.join(self.teacher))[0], 200)
         self.assertEqual((await self.join(self.student))[0], 200)
+
+    async def test_a_teacher_opens_several_classes_at_once(self):
+        self.assertEqual(await self.ask("POST", "/open", self.teacher, rooms=["first-room", "second-room"]), (200, {}))
+        self.assertEqual((await self.join(self.student, "first-room"))[0], 200)
+        self.assertEqual((await self.join(self.student, "second-room"))[0], 200)
+        self.assertEqual(await self.ask("POST", "/open", self.teacher, rooms=["second-room", "third-room"]), (200, {}))
+        self.assertEqual((await self.join(self.student, "third-room"))[0], 200)
+
+    async def test_only_teachers_can_open_classes(self):
+        await self.refused(403, "not_a_teacher", self.ask("POST", "/open", self.student, rooms=[ROOM]))
+        await self.refused(403, "not_a_teacher", self.ask("POST", "/open", self.student, rooms=[]))
+        self.assertEqual(await self.ask("POST", "/open", self.teacher, rooms=[]), (200, {}))
+        await self.refused(404, "not_opened", self.join(self.student))
+
+    async def test_opening_a_class_does_not_take_it_from_its_teacher(self):
+        await self.ask("POST", "/teachers", self.teacher, email="lakshmi@gmail.com")
+        lakshmi = await self.session("lakshmi@gmail.com")
+        await self.ask("POST", "/open", self.teacher, rooms=[ROOM])
+        await self.ask("POST", "/open", lakshmi, rooms=[ROOM])
+        await self.ask("POST", "/close", lakshmi, room_name=ROOM)
+        self.assertEqual((await self.join(self.student))[0], 200)
+
+    async def test_opening_nonsense(self):
+        for rooms in ("a-room-name", None, {"a-room-name": 1}, ["fine-name", "NOT FINE"], ["fine-name", 7]):
+            await self.refused(400, "bad_request", self.ask("POST", "/open", self.teacher, rooms=rooms))
+        await self.refused(404, "not_opened", self.join(self.student, "fine-name"))
 
     async def test_what_a_pass_allows(self):
         _, answer = await self.join(self.teacher)

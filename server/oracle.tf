@@ -178,13 +178,13 @@ resource "oci_core_instance" "server" {
   availability_domain = try(element(local.suitable, var.data_centre - 1), local.data_centres[0])
   shape               = var.server_type
 
-  # Half of what is free on Arm, with little memory on purpose: Oracle may take back a free Arm server that
-  # uses less than a fifth of its memory.
+  # Little memory on purpose. Oracle may take back a free Arm server that uses less than a fifth of it, and all
+  # of this needs about 400 MB.
   dynamic "shape_config" {
     for_each = endswith(var.server_type, ".Flex") ? [1] : []
     content {
       ocpus         = 1
-      memory_in_gbs = 2
+      memory_in_gbs = 1
     }
   }
 
