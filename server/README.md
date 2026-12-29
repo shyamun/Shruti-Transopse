@@ -60,7 +60,8 @@ don't need adding, and have nothing to set up. They tap their class link and sig
 
 **Better still, build the address into the app.** Write it after `classServer=` in
 [`gradle.properties`](../gradle.properties) on `main`. In the next build, signing in with Google is the first thing
-everyone sees, teachers have no address to type, and class links open the app without a detour through the browser.
+on a new phone, teachers have no address to type, and class links open the app without a detour through the browser.
+If you already teach with LiveKit Cloud, you still switch once as above, but the address is filled in for you.
 
 ## If something doesn't work
 
