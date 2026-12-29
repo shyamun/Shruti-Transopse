@@ -19,6 +19,32 @@ class ClassLinkTest {
     }
 
     @Test
+    fun `can name a class server of someone's own`() {
+        val own = link.copy(server = "140-238-1-2.sslip.io")
+        assertEquals(own, ClassLink.parse(own.toUrl("https://example.github.io/shruti-call/")))
+        assertEquals(own, ClassLink.parse(own.toUrl("")))
+    }
+
+    @Test
+    fun `knows an address from an ID`() {
+        listOf("140-238-1-2.sslip.io", "music.example.org", "a.xn--p1ai", "x.co").forEach {
+            assertTrue(it, ClassLink.isAddress(it) && !ClassLink.isCloudId(it))
+        }
+        listOf("shruti-call-1a2b3c", "Server_1").forEach { assertTrue(it, ClassLink.isCloudId(it) && !ClassLink.isAddress(it)) }
+        listOf(
+            "", "a", "localhost:80", "192.168.1.1", "10.0.0.1", ".sslip.io", "a..io", "a.io.", "-a.io", "a-.io", "a.io:443", "a.io/x",
+            "a.io?x", "me@a.io", "a b.io", "A.IO", "ಲಕ್ಷ್ಮಿ.io", "a.i", "${"a".repeat(98)}.io",
+        ).forEach { assertTrue(it, !ClassLink.isAddress(it) && !ClassLink.isCloudId(it)) }
+    }
+
+    @Test
+    fun `finds the address in whatever was copied`() {
+        listOf("music.example.org", " Music.Example.org\n", "https://music.example.org", "https://music.example.org/", "https://music.example.org/about?x=1").forEach {
+            assertEquals(it, "music.example.org", ClassLink.toAddress(it))
+        }
+    }
+
+    @Test
     fun `is found inside a whole message`() {
         val message = "Namaste!\nJoin my music class: ${link.toUrl("https://example.github.io/shruti-call/")}\nSee you at 5"
         assertEquals(link, ClassLink.parse(message))
@@ -38,6 +64,8 @@ class ClassLinkTest {
             "https://meet.google.com/abc-defg-hij",
             "https://x.io/#r=ab&k=$key&s=server&sa=1",
             "https://x.io/#r=kxw-7mpd-rte&k=$key&s=https://evil.example/token&sa=1",
+            "https://x.io/#r=kxw-7mpd-rte&k=$key&s=evil.example/token&sa=1",
+            "https://x.io/#r=kxw-7mpd-rte&k=$key&s=me@evil.example&sa=1",
             "https://x.io/#r=kxw-7mpd-rte&k=$key&s=server&sa=99",
             "https://x.io/#r=kxw-7mpd-rte&k=$key&s=server",
             "#r=%zz&k=$key&s=server&sa=1",

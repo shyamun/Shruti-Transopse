@@ -33,14 +33,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import app.shruticall.R
+import app.shruticall.data.Account
 import app.shruticall.data.Profile
 import app.shruticall.data.Role
 import app.shruticall.data.Shruti
 
-/** Asked once, then reachable from your picture on the home screen. */
+/** Asked once, then reachable from your picture on the home screen. [account] is there if they have just signed in. */
 @Composable
-fun ProfileScreen(current: Profile?, onCancel: () -> Unit, onDone: (name: String, role: Role, sa: Shruti) -> Unit) {
-    var name by rememberSaveable { mutableStateOf(current?.name.orEmpty()) }
+fun ProfileScreen(current: Profile?, account: Account?, onCancel: () -> Unit, onDone: (name: String, role: Role, sa: Shruti) -> Unit) {
+    var name by rememberSaveable { mutableStateOf(current?.name ?: account?.name.orEmpty().take(40)) }
     var teacher by rememberSaveable { mutableStateOf(current?.role == Role.TEACHER) }
     var note by rememberSaveable { mutableIntStateOf(current?.sa?.note ?: 0) }
     var high by rememberSaveable { mutableStateOf(current?.sa?.high ?: false) }
@@ -57,9 +58,13 @@ fun ProfileScreen(current: Profile?, onCancel: () -> Unit, onDone: (name: String
     ) {
         if (current == null) {
             Column(Modifier.padding(top = 32.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Welcome to Shruti Call", style = MaterialTheme.typography.headlineMedium)
+                Text(if (account == null) "Welcome to Shruti Call" else "About you", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "Music class online, where you and your teacher each sing in your own shruti.",
+                    if (account == null) {
+                        "Music class online, where you and your teacher each sing in your own shruti."
+                    } else {
+                        "So that you and your teacher can each sing in your own shruti."
+                    },
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

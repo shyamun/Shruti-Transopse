@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only in builds with a class server built in. Class links on that server then open the app straight away. Android
+     first asks the server whether this app may do that, and passes/passes.py has the answer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="app.shruticall.MainActivity">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${classServer}" android:path="/join" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

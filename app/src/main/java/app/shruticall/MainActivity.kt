@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,17 +41,20 @@ import androidx.compose.ui.res.painterResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.shruticall.call.CallManager
+import app.shruticall.data.Accounts
 import app.shruticall.data.ClassLink
 import app.shruticall.data.ClassRecord
 import app.shruticall.data.History
 import app.shruticall.data.Profile
 import app.shruticall.data.Role
 import app.shruticall.data.Store
+import app.shruticall.data.Student
 import app.shruticall.ui.CallScreen
 import app.shruticall.ui.ClassesScreen
 import app.shruticall.ui.HomeScreen
 import app.shruticall.ui.ProfileScreen
 import app.shruticall.ui.ShrutiTheme
+import app.shruticall.ui.SignInScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,18 +63,22 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var store: Store
     private var lastClass by mutableStateOf<ClassLink?>(null)
-    private var linksOpened by mutableIntStateOf(0)
+
+    /** A class link that was tapped, until the app gets to joining it. */
+    private var tapped by mutableStateOf<ClassLink?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = Store(this)
         lastClass = store.lastClass
-        if (savedInstanceState == null) openLink(intent)
+        // Opening the app from the list of recent apps brings the last link along again, and must not join its class.
+        val again = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (!again) openLink(intent)
         enableEdgeToEdge()
         setContent {
             ShrutiTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    App(store, lastClass, linksOpened, ::keepLink)
+                    App(store, lastClass, ::keepLink, tapped, onTappedDone = { tapped = null })
                 }
             }
         }
@@ -96,9 +102,8 @@ class MainActivity : ComponentActivity() {
     /** A class link was tapped in WhatsApp or a browser. */
     private fun openLink(intent: Intent?) {
         val link = intent?.dataString?.let(ClassLink::parse) ?: return
-        // A teacher checking their own link should not turn into their own student.
         if (store.students.none { it.code == link.code }) keepLink(link)
-        linksOpened++
+        tapped = link
     }
 
     private fun keepLink(link: ClassLink) {
@@ -113,18 +118,54 @@ private enum class Tab(val label: String, @DrawableRes val icon: Int, @DrawableR
 }
 
 @Composable
-private fun App(store: Store, lastClass: ClassLink?, linksOpened: Int, onLink: (ClassLink) -> Unit) {
+private fun App(store: Store, lastClass: ClassLink?, onLink: (ClassLink) -> Unit, tapped: ClassLink?, onTappedDone: () -> Unit) {
     val call by CallManager.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val accounts = remember { Accounts.of(context) }
+    val signedIn by accounts.all.collectAsStateWithLifecycle()
     var profile by remember { mutableStateOf(store.profile) }
+    var server by remember { mutableStateOf(store.server) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var student by rememberSaveable { mutableStateOf<String?>(null) }
     val withPermissions = rememberPermissionAsker()
-    val context = LocalContext.current
     val known = profile
 
-    // A tapped class link is there to be joined, so show the button for it.
-    LaunchedEffect(linksOpened) { if (linksOpened > 0) tab = Tab.HOME }
+    /** They have said that they'd rather sign in later. */
+    var later by rememberSaveable { mutableStateOf(false) }
+    /** Something they tapped that a class server only does for people it knows. */
+    var waiting by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    /** The class server this phone uses: the teacher's own, or the one in the student's class link. */
+    val mine = if (known?.role == Role.TEACHER) server else lastClass?.server ?: server
+    val account = signedIn.find { it.server == mine }
+
+    /** Whether someone has to sign in before they can use this server. True to the moment, unlike [signedIn]. */
+    fun isStrangerTo(server: String) = ClassLink.isAddress(server) && accounts.at(server) == null
+
+    fun join(link: ClassLink, role: Role, who: Student?) {
+        if (isStrangerTo(link.server)) {
+            waiting = link.server to { join(link, role, who) }
+            return
+        }
+        withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) { CallManager.join(context, link, role, who) }
+    }
+
+    val signInAt = (waiting?.first ?: mine.takeUnless { later })?.takeIf(::isStrangerTo)
+
+    // Tapping a class link joins the class. The first time, that waits until they have said who they are.
+    LaunchedEffect(tapped, known == null) {
+        if (tapped == null || known == null) return@LaunchedEffect
+        onTappedDone()
+        tab = Tab.HOME
+        if (call.phase != CallManager.Phase.IDLE) {
+            val other = !CallManager.isIn(tapped)
+            if (other) Toast.makeText(context, "You're still in another class. Leave it, then tap the link again.", Toast.LENGTH_LONG).show()
+            return@LaunchedEffect
+        }
+        // The same link works for the teacher who sent it.
+        val student = store.students.find { it.code == tapped.code }
+        join(tapped, if (student == null) Role.STUDENT else Role.TEACHER, student)
+    }
 
     when {
         call.phase != CallManager.Phase.IDLE -> CallScreen(
@@ -133,7 +174,22 @@ private fun App(store: Store, lastClass: ClassLink?, linksOpened: Int, onLink: (
                 withPermissions(listOf(Manifest.permission.CAMERA), Manifest.permission.CAMERA) { CallManager.toggleCamera() }
             },
         )
-        known == null || editing -> ProfileScreen(known, onCancel = { editing = false }) { name, role, sa ->
+        signInAt != null -> SignInScreen(
+            server = signInAt,
+            first = known == null,
+            onNotNow = {
+                waiting = null
+                later = true
+            },
+            onSignedIn = {
+                val next = waiting?.second
+                accounts.add(it)
+                waiting = null
+                later = false
+                next?.invoke()
+            },
+        )
+        known == null || editing -> ProfileScreen(known, account, onCancel = { editing = false }) { name, role, sa ->
             store.profile = Profile(known?.id.orEmpty(), name, role, sa)
             profile = store.profile
             editing = false
@@ -151,15 +207,19 @@ private fun App(store: Store, lastClass: ClassLink?, linksOpened: Int, onLink: (
                         profile = known,
                         classes = classes.orEmpty(),
                         lastClass = lastClass,
+                        server = server,
+                        account = account,
                         message = call.message,
                         onDismissMessage = CallManager::clearMessage,
                         onEditProfile = { editing = true },
-                        onLinkPasted = onLink,
-                        onJoin = { link, role, who ->
-                            withPermissions(callPermissions(), Manifest.permission.RECORD_AUDIO) {
-                                CallManager.join(context, link, role, who)
-                            }
+                        onServer = {
+                            store.server = it
+                            server = it
+                            later = false
                         },
+                        onSignIn = if (isStrangerTo(mine)) ({ later = false }) else null,
+                        onLinkPasted = onLink,
+                        onJoin = ::join,
                         onPastClasses = {
                             student = it
                             tab = Tab.CLASSES

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0B57D0">
+<title>Music class · Shruti Call</title>
+<meta property="og:title" content="Your music class is ready">
+<meta property="og:description" content="Tap to join it in Shruti Call. You'll hear your teacher in your own shruti.">
+<style>
+  :root { --blue: #0B57D0; --on-blue: #fff; --ink: #1F1F1F; --quiet: #444746; --page: #fff; --card: #F0F4F9; --line: #747775; }
+  @media (prefers-color-scheme: dark) { :root { --blue: #A8C7FA; --on-blue: #062E6F; --ink: #E3E3E3; --quiet: #C4C7C5; --page: #131314; --card: #1E1F20; --line: #8E918F; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 20px; background: var(--page); color: var(--ink); font: 17px/1.5 system-ui, sans-serif; }
+  main { width: 100%; max-width: 26rem; background: var(--card); border-radius: 28px; padding: 36px 24px 24px; text-align: center; }
+  svg { width: 88px; height: 88px; border-radius: 24px; background: #0B57D0; }
+  h1 { font-size: 1.6rem; font-weight: 500; line-height: 1.25; margin: 20px 0 8px; text-wrap: balance; overflow-wrap: anywhere; }
+  p { margin: 0 0 24px; color: var(--quiet); }
+  a { display: block; text-decoration: none; padding: 15px 20px; border: 1px solid var(--line); border-radius: 28px; font-weight: 500; color: var(--blue); margin-bottom: 12px; }
+  a.main { background: var(--blue); border-color: var(--blue); color: var(--on-blue); }
+  a:focus-visible { outline: 3px solid #FBBC04; outline-offset: 3px; }
+  #how { font-size: .9rem; margin: 4px 0 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <!-- The app icon: three harmonium keys, the middle one raised. -->
+  <svg viewBox="20 20 68 68" aria-hidden="true"><path fill="#fff" d="M32 42h12v30a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4zM64 42h12v30a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z"/><path fill="#FBBC04" d="M48 32h12v30a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4z"/></svg>
+  <h1 id="title">Your music class</h1>
+  <p id="text">It opens in the Shruti Call app. If nothing happens, tap Join class.</p>
+  <a id="open" class="main" href="#" hidden>Join class</a>
+  <a id="get" href="https://github.com/shyamun/Shruti-Transopse/releases/download/test-build/shruti-call.apk">Get the Android app</a>
+  <p id="how">After it downloads, open the file and allow the install. Then come back and tap Join class.</p>
+</main>
+<script>
+  // A class link opens this page, and this page opens the app. A class server serves it as /join. For classes on
+  // LiveKit Cloud, GitHub Pages serves a copy: docs/index.html.
+
+  // The class details sit after the #, so they stay on this phone and never reach the web server.
+  const given = new URLSearchParams(location.hash.slice(1));
+  const shapes = {
+    r: /^[a-z0-9-]{6,40}$/,
+    k: /^[A-Za-z0-9]{22}$/,
+    s: /^([A-Za-z0-9_-]{3,100}|(?=.{4,100}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])$/,
+    sa: /^\d{1,2}$/,
+  };
+  const valid = Object.entries(shapes).every(([name, shape]) => shape.test(given.get(name) || ''));
+  const teacher = (given.get('t') || '').trim().slice(0, 40);
+
+  const el = id => document.getElementById(id);
+  const browser = navigator.userAgent;
+  // Browsers on large tablets say they are on a computer.
+  const android = /Android/.test(browser) || /Linux/.test(browser) && navigator.maxTouchPoints > 0;
+  // Where the browser goes if the app isn't on this phone.
+  const missing = new URLSearchParams(location.search).has('get');
+
+  // On GitHub Pages the address says which repo the app comes from, so a rename needs no edit here.
+  const owner = location.hostname.match(/^([a-z0-9-]+)\.github\.io$/i);
+  const repo = location.pathname.split('/')[1];
+  if (owner && repo) el('get').href = `https://github.com/${owner[1]}/${repo}/releases/download/test-build/shruti-call.apk`;
+
+  if (valid && teacher) el('title').textContent = teacher + "'s music class";
+  if (!valid) {
+    el('title').textContent = 'Shruti Call';
+    el('text').textContent = location.hash
+      ? 'This class link is incomplete. Ask your teacher to send it again.'
+      : 'Online music classes where you hear your teacher in your own shruti.';
+    el('how').textContent = 'After it downloads, open the file and allow the install.';
+  } else if (android) {
+    const details = new URLSearchParams(['r', 'k', 's', 't', 'sa'].map(name => [name, given.get(name) || '']));
+    const fallback = encodeURIComponent(`${location.origin}${location.pathname}?get=1#${details}`);
+    const app = `intent://join?${details}#Intent;scheme=shruticall;package=app.shruticall;S.browser_fallback_url=${fallback};end`;
+    el('open').href = app;
+    el('open').hidden = false;
+    if (missing) {
+      el('text').textContent = 'You need the Shruti Call app first.';
+      el('get').className = 'main';
+      el('open').className = '';
+      el('how').after(el('open'));
+    } else if (!history.state && !/; wv\)/.test(browser)) {
+      // Straight into the app, but only once for each tap on the link. Reloading this page or coming back to it must
+      // not put anyone into a class. Browsers inside other apps show an error instead, so there it takes a tap.
+      history.replaceState('opened', '');
+      location.href = app;
+    }
+  } else {
+    el('text').textContent = /iPhone|iPad/.test(browser)
+      ? 'Shruti Call works only on Android phones for now.'
+      : 'Open this link on your Android phone.';
+    el('get').hidden = el('how').hidden = true;
+  }
+
+  // If this page is still open when someone taps a class link again, the browser only changes what comes after the #.
+  addEventListener('popstate', () => { if (!history.state) location.reload(); });
+</script>
+</body>
+</html>

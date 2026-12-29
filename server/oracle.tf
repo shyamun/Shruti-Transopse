@@ -66,7 +66,7 @@ locals {
   data_centres = data.oci_identity_availability_domains.all.availability_domains[*].name
   suitable     = [for name in local.data_centres : name if contains(data.oci_core_shapes.offered[name].shapes[*].name, var.server_type)]
 
-  files = ["compose.yaml", "Caddyfile", "certificates.caddy", "setup.sh", "passes/Dockerfile", "passes/.dockerignore", "passes/requirements.txt", "passes/passes.py"]
+  files = ["compose.yaml", "Caddyfile", "certificates.caddy", "setup.sh", "passes/Dockerfile", "passes/.dockerignore", "passes/requirements.txt", "passes/passes.py", "passes/join.html"]
 
   # What the server does when it starts for the first time.
   first_start = join("\n", ["#cloud-config", yamlencode({

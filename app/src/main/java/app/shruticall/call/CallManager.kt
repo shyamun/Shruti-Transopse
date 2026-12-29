@@ -74,8 +74,8 @@ import java.util.UUID
  * way in, and the student's voice moves to the teacher's Sa on its way out. So everything on the
  * network is in the teacher's Sa, and the teacher's phone has nothing to do.
  *
- * Everything is encrypted with the key in the class link before it leaves the phone. LiveKit passes
- * it on without being able to hear, see or read it, and is never told anyone's name.
+ * Everything is encrypted with the key in the class link before it leaves the phone. The server, which is
+ * LiveKit's software, passes it on without being able to hear, see or read it.
  *
  * It outlives the screen on purpose. [CallService] keeps the app running while a call is on, and the
  * screen, the notification and the widget all just follow [state].
@@ -90,13 +90,13 @@ object CallManager {
         val mySa: Shruti = Shruti(0, false),
         val otherSa: Shruti? = null,
         val otherName: String? = null,
-        /** Student's switch: hear and be heard through the shift. */
-        val shiftOn: Boolean = true,
+        /** Whether they hear the other person transposed to their own Sa. If not, they hear the original. */
+        val transposed: Boolean = true,
         val otherOctave: Boolean = false,
-        /** The teacher has asked to hear the student's real voice for a moment. */
-        val originalWanted: Boolean = false,
-        /** On the teacher's phone: how far the student's phone says it is shifting. */
-        val studentShift: Int = 0,
+        /** On the student's phone, which does all the shifting: the teacher has switched to the original. */
+        val teacherHearsOriginal: Boolean = false,
+        /** On the teacher's phone: how far apart the student's phone says the two of them are. */
+        val studentGap: Int? = null,
         val micOn: Boolean = true,
         val cameraOn: Boolean = false,
         val earphones: Earphones = Earphones.NONE,
@@ -126,7 +126,10 @@ object CallManager {
         /** Why the last call ended, if it needs saying. */
         val message: String? = null,
     ) {
-        /** Semitones between the two shrutis, whether or not the switch is on. */
+        /** How far the other person's voice moves on its way to this listener, unless they listen to the original. */
+        val shift: Int get() = if (role == Role.STUDENT) gap else -(studentGap ?: gap)
+
+        /** Semitones from the teacher's Sa up to the student's. */
         val gap: Int
             get() {
                 val teacher = (if (role == Role.TEACHER) mySa else otherSa) ?: return 0
@@ -207,7 +210,7 @@ object CallManager {
             mySa = profile.sa,
             otherSa = if (role == Role.STUDENT) link.teacherSa else null,
             otherName = if (role == Role.STUDENT) link.teacher else student?.name,
-            shiftOn = store.shiftOn,
+            transposed = store.transposed,
             otherOctave = store.otherOctave,
             earphones = earphones,
             startedWithEarphones = earphones != Earphones.NONE,
@@ -227,20 +230,30 @@ object CallManager {
         }
     }
 
-    private fun whyNot(problem: Exception, role: Role): String = when (problem) {
+    private fun whyNot(problem: Exception, role: Role): String? = when (problem) {
+        is RefusedException -> when (problem.why) {
+            ClassServer.SIGNED_OUT -> null // The app asks for a new sign-in by itself.
+            "not_opened" -> if (role == Role.TEACHER) {
+                "This Google account can't teach on your class server. Ask the server's owner to add it."
+            } else {
+                "This class isn't open. Try again when your teacher has started it, or ask them for a new link."
+            }
+            "full" -> "Two people are already in this class. If one of them is you on another phone, leave it there first."
+            else -> "The class server has a problem. Try again in a minute. (${problem.why})"
+        }
         is UnknownServerException -> if (role == Role.TEACHER) {
-            "LiveKit doesn't know your token server ID. Tap Change class server and paste it again."
+            "LiveKit doesn't know your token server ID. Tap your picture, then Class server, and paste it again."
         } else {
             "LiveKit doesn't accept this class link. Ask your teacher to check their class server and send the link again."
         }
-        is IOException -> "Couldn't reach LiveKit. Check your internet and try again."
-        else -> "LiveKit answered, but the call didn't connect. Try again, or try another network. (${problem.message})"
+        is IOException -> "Couldn't reach the class server. Check your internet and try again."
+        else -> "The class server answered, but the call didn't connect. Try again, or try another network. (${problem.message})"
     }
 
     private suspend fun connect(context: Context, link: ClassLink, me: Profile, earphones: Earphones) = coroutineScope {
-        // LiveKit gets no name, and a different ID in every class.
+        // The server gets no name for the person in a class, and a different ID in every class.
         val identity = UUID.nameUUIDFromBytes("${me.id} ${link.code}".toByteArray()).toString()
-        val pass = entryPass(link.server, link.code, identity)
+        val pass = entryPass(context, link.server, link.code, identity)
         val newRoom = createRoom(context, earphones, shifts = current.value.role == Role.STUDENT)
         // Without the 0, every scrap of sound from someone who has no key would be tried against 16 more keys.
         newRoom.e2eeOptions = E2EEOptions(BaseKeyProvider(ratchetWindowSize = 0).apply { setSharedKey(link.key) })
@@ -249,7 +262,7 @@ object CallManager {
         launch { newRoom.events.collect { onEvent(it) } }
         // With one connection for both ways, the other person's first picture can get here before the phone is
         // set up to unlock it, and a decoder fed scrambled data stays blank. With two, LiveKit waits for the phone.
-        newRoom.connect(pass.serverUrl, pass.participantToken, ConnectOptions(singlePeerConnection = false))
+        newRoom.connect(pass.url, pass.token, ConnectOptions(singlePeerConnection = false))
         check(newRoom.e2eeManager?.enabled == true) { "The call is not encrypted" }
         // LiveKit has to agree each new thing to send with its server. If a second request comes while the first
         // is on its way out, it drops the first and waits for ever for the answer, and nobody hears this phone.
@@ -325,6 +338,8 @@ object CallManager {
 
     fun leave() = end(null)
 
+    fun isIn(link: ClassLink): Boolean = current.value.phase != Phase.IDLE && classCode == link.code
+
     private fun end(message: String?) {
         val old = room
         room = null
@@ -344,7 +359,10 @@ object CallManager {
         stopWatchingEarphones()
         stopWatchingEarphones = {}
         current.value = State(message = message)
-        app?.let(ShiftWidget::refresh)
+        app?.let {
+            Store(it).transposed = true // Listening to the original is for now, not for the next class.
+            ShiftWidget.refresh(it)
+        }
         if (old != null) {
             old.disconnect()
             scope.launch {
@@ -452,8 +470,8 @@ object CallManager {
                 otherName = person?.name ?: it.otherName,
                 otherSa = person?.sa ?: if (role == Role.STUDENT) it.otherSa else null,
                 startedAt = if (person == null) 0 else if (it.startedAt == 0L) SystemClock.elapsedRealtime() else it.startedAt,
-                originalWanted = person != null && it.originalWanted,
-                studentShift = if (person == null) 0 else it.studentShift,
+                teacherHearsOriginal = person != null && it.teacherHearsOriginal,
+                studentGap = if (person == null) null else it.studentGap,
                 otherSinging = person != null && it.otherSinging,
                 visitor = visitor?.name ?: it.visitor,
                 visitorHere = visitor != null,
@@ -541,11 +559,11 @@ object CallManager {
                 if (current.value.note.isNotEmpty()) sendNote()
             }
             "original" -> if (role == Role.STUDENT && from == other) {
-                current.update { it.copy(originalWanted = message.optBoolean("on")) }
+                current.update { it.copy(teacherHearsOriginal = message.optBoolean("on")) }
                 applyShift()
             }
             "shift" -> if (role == Role.TEACHER && from == other) {
-                current.update { it.copy(studentShift = message.optInt("semitones")) }
+                current.update { it.copy(studentGap = message.optInt("semitones")) }
             }
             "note" -> if (role == Role.STUDENT && from == other) keepNote(message.optString("text"))
         }
@@ -569,37 +587,40 @@ object CallManager {
 
     // ---- the shift ----
 
+    /** Each side chooses what it hears. The student's phone shifts both voices, so the teacher's has to tell it. */
     private fun applyShift() {
         val now = current.value
         if (now.role == Role.STUDENT) {
-            val shift = if (now.shiftOn) now.gap else 0
-            incoming.semitones = shift.toDouble()
-            outgoing.semitones = if (now.originalWanted) 0.0 else -shift.toDouble()
-            if (now.phase == Phase.IN_CLASS) send(JSONObject().put("type", "shift").put("semitones", shift))
+            incoming.semitones = if (now.transposed) now.gap.toDouble() else 0.0
+            outgoing.semitones = if (now.teacherHearsOriginal) 0.0 else -now.gap.toDouble()
+        }
+        if (now.phase == Phase.IN_CLASS) {
+            send(
+                if (now.role == Role.STUDENT) {
+                    JSONObject().put("type", "shift").put("semitones", now.gap)
+                } else {
+                    JSONObject().put("type", "original").put("on", !now.transposed)
+                },
+            )
         }
         app?.let(ShiftWidget::refresh)
     }
 
-    /** The student's switch. Also works from the widget with no call on: the choice is remembered. */
-    fun setShift(context: Context, on: Boolean) {
+    /**
+     * Goes from the transposed voice to the original, or back. From the widget this also works before a class.
+     */
+    fun toggleTransposed(context: Context) {
+        val store = Store(context)
         app = context.applicationContext
-        Store(context).shiftOn = on
-        current.update { it.copy(shiftOn = on) }
+        store.transposed = !store.transposed
+        current.update { it.copy(transposed = store.transposed) }
         applyShift()
     }
-
-    fun toggleShift(context: Context) = setShift(context, !Store(context).shiftOn)
 
     fun setOtherOctave(context: Context, on: Boolean) {
         Store(context).otherOctave = on
         current.update { it.copy(otherOctave = on) }
         applyShift()
-    }
-
-    /** The teacher's switch: hear the student's real voice, to judge tone and strain. */
-    fun askForOriginal(on: Boolean) {
-        current.update { it.copy(originalWanted = on) }
-        send(JSONObject().put("type", "original").put("on", on))
     }
 
     // ---- microphone, camera, earphones ----

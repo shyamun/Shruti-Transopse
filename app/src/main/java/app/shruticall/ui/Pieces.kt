@@ -137,7 +137,7 @@ fun Entry(
 
 /** One thing to do, in a sheet. */
 @Composable
-fun Action(@DrawableRes icon: Int, label: String, danger: Boolean = false, onClick: () -> Unit) {
+fun Action(@DrawableRes icon: Int, label: String, detail: String? = null, danger: Boolean = false, onClick: () -> Unit) {
     val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Color.Transparent, contentColor = color) {
         Row(
@@ -146,7 +146,10 @@ fun Action(@DrawableRes icon: Int, label: String, danger: Boolean = false, onCli
             horizontalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Icon(painterResource(icon), contentDescription = null)
-            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Column {
+                Text(label, style = MaterialTheme.typography.bodyLarge)
+                if (detail != null) Note(detail)
+            }
         }
     }
 }

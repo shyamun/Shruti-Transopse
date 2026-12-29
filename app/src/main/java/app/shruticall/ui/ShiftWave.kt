@@ -48,7 +48,7 @@ fun ShiftPicture(singer: String, singerSa: Shruti?, listenerSa: Shruti, singerRo
         Box(Modifier.weight(1f).height(SA_SIZE), contentAlignment = Alignment.Center) {
             ShiftWave(if (on) semitones else 0, if (on) Meaning.Shift else colors.outline, Modifier.fillMaxWidth().height(28.dp))
             Text(
-                if (on) signed(semitones) else "Off",
+                if (on) signed(semitones) else "Original",
                 Modifier
                     .background(colors.surfaceContainer, CircleShape) // A gap between the wave and the number.
                     .padding(5.dp)

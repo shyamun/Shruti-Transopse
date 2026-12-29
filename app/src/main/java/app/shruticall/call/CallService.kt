@@ -13,7 +13,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import app.shruticall.MainActivity
 import app.shruticall.R
-import app.shruticall.data.Role
 import app.shruticall.data.signed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,13 +34,13 @@ class CallService : Service() {
         show(CallManager.state.value)
         when (intent?.action) {
             ACTION_LEAVE -> CallManager.leave()
-            ACTION_TOGGLE_SHIFT -> CallManager.toggleShift(this)
+            ACTION_SWITCH -> CallManager.toggleTransposed(this)
         }
         if (!watching) {
             watching = true
             scope.launch {
                 CallManager.state
-                    .distinctUntilChangedBy { listOf(it.phase, it.shiftOn, it.gap, it.otherName) }
+                    .distinctUntilChangedBy { listOf(it.phase, it.transposed, it.shift, it.otherName) }
                     .collect { state -> if (state.phase == CallManager.Phase.IDLE) stop() else show(state) }
             }
         }
@@ -68,7 +67,7 @@ class CallService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
 
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
             .setColor(getColor(R.color.brand))
             .setContentTitle(state.otherName?.let { "Class with $it" } ?: "Music class")
@@ -76,16 +75,15 @@ class CallService : Service() {
                 when (state.phase) {
                     CallManager.Phase.WAITING -> "Waiting for the other person"
                     CallManager.Phase.CONNECTING, CallManager.Phase.RECONNECTING -> "Connecting"
-                    else -> if (state.role == Role.STUDENT && state.shiftOn) "Shift is on (${signed(state.gap)})" else "Class is on"
+                    else -> if (state.transposed) "Transposed (${signed(state.shift)})" else "You're listening to the original"
                 },
             )
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-        if (state.role == Role.STUDENT) {
-            builder.addAction(0, if (state.shiftOn) "Turn shift off" else "Turn shift on", action(ACTION_TOGGLE_SHIFT))
-        }
-        return builder.addAction(0, "Leave", action(ACTION_LEAVE)).build()
+            .addAction(0, if (state.transposed) "Hear the original" else "Hear it transposed", action(ACTION_SWITCH))
+            .addAction(0, "Leave", action(ACTION_LEAVE))
+            .build()
     }
 
     private fun action(name: String): PendingIntent = PendingIntent.getService(
@@ -99,6 +97,6 @@ class CallService : Service() {
         const val CHANNEL_ID = "call"
         const val NOTIFICATION_ID = 1
         const val ACTION_LEAVE = "app.shruticall.LEAVE"
-        const val ACTION_TOGGLE_SHIFT = "app.shruticall.TOGGLE_SHIFT"
+        const val ACTION_SWITCH = "app.shruticall.SWITCH"
     }
 }

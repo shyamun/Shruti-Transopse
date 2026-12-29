@@ -12,6 +12,7 @@ import hmac
 import json
 import logging
 import os
+import pathlib
 import re
 import secrets
 import sqlite3
@@ -26,6 +27,17 @@ ADDRESS = re.compile(r"[^@\s]{1,64}@[^@\s]+\.[^@\s]+")
 ISSUERS = ["https://accounts.google.com", "accounts.google.com"]
 DAY = 24 * 60 * 60
 KEEP_SIGNED_IN = 180 * DAY
+JOIN = pathlib.Path(__file__).with_name("join.html").read_text()
+# Lets Android open class links in the app without a detour through the browser. An app only counts as Shruti Call if
+# it's signed with this key. "keytool -list -v -keystore ..." shows it as the SHA256 of the key.
+APP_LINKS = [{
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+        "namespace": "android_app",
+        "package_name": "app.shruticall",
+        "sha256_cert_fingerprints": ["71:63:52:65:97:BF:71:A1:84:FB:23:40:55:06:4E:6A:E4:99:77:AC:E4:BE:A5:EE:A3:51:9D:09:22:6D:E9:4B"],
+    },
+}]
 TABLES = """
 CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account TEXT NOT NULL, address TEXT NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS teachers (address TEXT PRIMARY KEY, email TEXT NOT NULL);
@@ -115,6 +127,8 @@ class Passes:
         app.cleanup_ctx.append(self.connect)
         app.add_routes([
             web.get("/", self.page),
+            web.get("/join", self.join),
+            web.get("/.well-known/assetlinks.json", self.app_links),
             web.get("/about", self.about),
             web.post("/signin", self.signin),
             web.post("/signout", self.signout),
@@ -290,6 +304,13 @@ class Passes:
     async def about(self, _):
         """What the app has to know before someone can sign in."""
         return web.json_response({"google_client_id": self.google.client_id})
+
+    async def join(self, _):
+        """What a class link opens. The class itself is after the #, which browsers keep to themselves."""
+        return web.Response(content_type="text/html", text=JOIN)
+
+    async def app_links(self, _):
+        return web.json_response(APP_LINKS)
 
     async def page(self, _):
         return web.Response(content_type="text/html", text=PAGE.replace("HOST", self.host))

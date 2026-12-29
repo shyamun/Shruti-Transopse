@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -36,7 +35,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,8 +51,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -64,9 +64,8 @@ import app.shruticall.call.CallManager
 import app.shruticall.data.Role
 import app.shruticall.data.signed
 import kotlinx.coroutines.delay
-import androidx.compose.ui.semantics.Role as SemanticsRole
 
-/** The other person fills the screen. Below them sit the shift, which is what the app is for, and the usual call buttons. */
+/** The other person fills the screen. Below them sit the shift, which is what the app is for, and the call buttons. */
 @Composable
 fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
     KeepScreenOnWithLightIcons()
@@ -79,6 +78,7 @@ fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
                         Column(Modifier.width(360.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             TopLine(state)
                             Cards(state, Modifier.weight(1f))
+                            OriginalWarning(state)
                             Controls(state, onToggleCamera)
                         }
                     }
@@ -87,6 +87,7 @@ fun CallScreen(state: CallManager.State, onToggleCamera: () -> Unit) {
                         TopLine(state)
                         Picture(state, Modifier.weight(1f).fillMaxWidth())
                         Cards(state, Modifier.heightIn(max = this@BoxWithConstraints.maxHeight / 2))
+                        OriginalWarning(state)
                         Controls(state, onToggleCamera)
                     }
                 }
@@ -126,7 +127,7 @@ private fun TopLine(state: CallManager.State) {
     if (explaining) {
         Sheet(onClose = { explaining = false }) {
             SheetTitle("Only your two phones can open this class")
-            Text("Sound, video and notes are locked on one phone and unlocked on the other. LiveKit carries the call, but it can't hear or see it.")
+            Text("Sound, video and notes are locked on one phone and unlocked on the other. The server in between can't hear, see or read them.")
             Text("The key is inside the class link, so anyone who has the link can join. Keep it between the two of you.")
         }
     }
@@ -263,20 +264,16 @@ private fun StudentCard(state: CallManager.State) {
     val context = LocalContext.current
     val teacher = state.otherName ?: "your teacher"
     Panel {
-        ShiftPicture(state.otherName ?: "Teacher", state.otherSa, state.mySa, Role.TEACHER, state.gap, state.shiftOn)
-        SwitchRow(
-            "Shift to my shruti",
-            if (state.shiftOn) "You hear $teacher in ${state.mySa.name}" else "You hear $teacher's real voice",
-            state.shiftOn,
-        ) { CallManager.setShift(context, it) }
+        ShiftPicture(state.otherName ?: "Teacher", state.otherSa, state.mySa, Role.TEACHER, state.shift, state.transposed)
+        if (state.transposed) Text("You hear $teacher in ${state.mySa.name}")
         // With the same Sa on both sides there is nothing to choose.
-        if (state.shiftOn && (state.gap != 0 || state.otherOctave)) {
+        if (state.transposed && (state.gap != 0 || state.otherOctave)) {
             val other = state.copy(otherOctave = !state.otherOctave).gap
             FilledTonalButton(onClick = { CallManager.setOtherOctave(context, !state.otherOctave) }) {
                 Text("Try the ${if (other > state.gap) "higher" else "lower"} octave (${signed(other)})")
             }
         }
-        if (state.originalWanted) Note("$teacher is listening to your real voice.")
+        if (state.teacherHearsOriginal) Note("$teacher is listening to your original voice.")
         if (state.note.isNotEmpty()) ClassNote("From your teacher", state.note)
     }
 }
@@ -301,17 +298,8 @@ private fun TeacherCard(state: CallManager.State) {
     }
     var writing by rememberSaveable { mutableStateOf(false) }
     Panel {
-        val shifted = state.studentShift != 0 && !state.originalWanted
-        ShiftPicture(student, sa, state.mySa, Role.STUDENT, -state.studentShift, shifted)
-        SwitchRow(
-            "Hear their real voice",
-            when {
-                state.originalWanted -> "You hear $student in ${sa.name}, as they sing"
-                state.studentShift == 0 -> "The shift is off on their phone"
-                else -> "You hear $student in ${state.mySa.name}"
-            },
-            state.originalWanted,
-        ) { CallManager.askForOriginal(it) }
+        ShiftPicture(student, sa, state.mySa, Role.STUDENT, state.shift, state.transposed)
+        if (state.transposed) Text("You hear $student in ${state.mySa.name}")
         if (state.note.isNotEmpty()) ClassNote("Your note", state.note)
         TextButton(onClick = { writing = true }, contentPadding = PaddingValues(horizontal = 4.dp)) {
             Icon(painterResource(R.drawable.ic_edit_note), contentDescription = null)
@@ -336,42 +324,64 @@ private fun ClassNote(label: String, note: String) {
     }
 }
 
+// ---- the call buttons ----
+
+/** Stays in view right above the button that switches it off, however much there is in the cards. */
 @Composable
-private fun SwitchRow(label: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(on, role = SemanticsRole.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+private fun OriginalWarning(state: CallManager.State) {
+    if (state.transposed) return
+    val sa = state.otherSa
+    Surface(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = Meaning.Shift,
+        contentColor = Meaning.OnShift,
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.titleMedium)
-            Note(detail)
+        Row(
+            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_warning), contentDescription = null)
+            Column {
+                Text("You're listening to the original", style = MaterialTheme.typography.titleMedium)
+                if (sa != null) Text("Their Sa is on ${sa.name}. Yours is on ${state.mySa.name}.", style = MaterialTheme.typography.bodyMedium)
+            }
         }
-        Switch(checked = on, onCheckedChange = null) // The whole row is the switch.
     }
 }
 
-// ---- the call buttons ----
-
 @Composable
 private fun Controls(state: CallManager.State, onToggleCamera: () -> Unit) {
-    Surface(Modifier.padding(bottom = 12.dp), shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainer) {
-        Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val context = LocalContext.current
+    Surface(Modifier.padding(bottom = 12.dp), shape = RoundedCornerShape(32.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             CallButton(
                 icon = if (state.micOn) R.drawable.ic_mic else R.drawable.ic_mic_off,
-                label = if (state.micOn) "Mute" else "Unmute",
+                name = "Mic",
+                action = if (state.micOn) "Mute" else "Unmute",
                 on = state.micOn,
                 onClick = { CallManager.toggleMic() },
             )
             CallButton(
                 icon = if (state.cameraOn) R.drawable.ic_videocam else R.drawable.ic_videocam_off,
-                label = if (state.cameraOn) "Turn camera off" else "Turn camera on",
+                name = "Camera",
+                action = if (state.cameraOn) "Turn camera off" else "Turn camera on",
                 on = state.cameraOn,
                 onClick = onToggleCamera,
             )
-            Surface(onClick = { CallManager.leave() }, shape = CircleShape, color = Meaning.Leave, contentColor = Color.White) {
-                Box(Modifier.size(84.dp, 56.dp), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_call_end), contentDescription = "Leave", modifier = Modifier.size(28.dp))
+            CallButton(
+                icon = if (state.transposed) R.drawable.ic_piano else R.drawable.ic_piano_off,
+                name = if (state.transposed) "Transposed" else "Original",
+                action = if (state.transposed) "Hear the original" else "Hear it transposed",
+                on = state.transposed,
+                onClick = { CallManager.toggleTransposed(context) },
+            )
+            Named("Leave") {
+                Surface(onClick = { CallManager.leave() }, shape = CircleShape, color = Meaning.Leave, contentColor = Color.White) {
+                    Box(Modifier.size(72.dp, 56.dp), contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.ic_call_end), contentDescription = "Leave", modifier = Modifier.size(28.dp))
+                    }
                 }
             }
         }
@@ -380,17 +390,31 @@ private fun Controls(state: CallManager.State, onToggleCamera: () -> Unit) {
 
 /** Grey while it is on, pink with a line through it while it is off. */
 @Composable
-private fun CallButton(@DrawableRes icon: Int, label: String, on: Boolean, onClick: () -> Unit) {
+private fun CallButton(@DrawableRes icon: Int, name: String, action: String, on: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (on) colors.surfaceContainerHighest else colors.onErrorContainer,
-        contentColor = if (on) colors.onSurface else colors.errorContainer,
-    ) {
-        Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(26.dp))
+    Named(name) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = if (on) colors.surfaceContainerHighest else colors.onErrorContainer,
+            contentColor = if (on) colors.onSurface else colors.errorContainer,
+        ) {
+            Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+                Icon(painterResource(icon), contentDescription = action, modifier = Modifier.size(26.dp))
+            }
         }
+    }
+}
+
+/** A button with its name below it. */
+@Composable
+private fun Named(name: String, button: @Composable () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        button()
+        // Four names have to fit side by side, so they don't grow without end with the phone's text size.
+        val size = with(LocalDensity.current) { (12 * fontScale.coerceAtMost(1.2f)).dp.toSp() }
+        // Screen readers say what the button does instead.
+        Text(name, Modifier.clearAndSetSemantics { }, fontSize = size, style = MaterialTheme.typography.labelMedium, maxLines = 1)
     }
 }
 

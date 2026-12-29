@@ -101,6 +101,17 @@ class SigningIn(Case):
         async with self.client.get("/") as answer:
             self.assertIn(f"<code>{HOST}</code>", await answer.text())
 
+    async def test_a_class_link_opens_a_page_that_opens_the_app(self):
+        async with self.client.get("/join") as answer:
+            self.assertEqual((answer.status, answer.content_type), (200, "text/html"))
+            self.assertIn("scheme=shruticall;package=app.shruticall", await answer.text())
+
+    async def test_android_may_open_class_links_in_the_app(self):
+        status, (link,) = await self.ask("GET", "/.well-known/assetlinks.json")
+        self.assertEqual((status, link["relation"]), (200, ["delegate_permission/common.handle_all_urls"]))
+        self.assertEqual((link["target"]["namespace"], link["target"]["package_name"]), ("android_app", "app.shruticall"))
+        self.assertRegex(link["target"]["sha256_cert_fingerprints"][0], "^([0-9A-F]{2}:){31}[0-9A-F]{2}$")
+
     async def test_someone_signs_in(self):
         status, answer = await self.ask("POST", "/signin", **sign_in("meera@gmail.com"))
         self.assertEqual((status, answer["email"], answer["name"]), (200, "meera@gmail.com", "Some One"))

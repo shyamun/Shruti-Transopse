@@ -13,10 +13,10 @@ data class ClassLink(
     val code: String,
     /**
      * Unlocks the sound, the pictures and the messages. It travels only in the link, never to
-     * LiveKit, so whoever has the link can join and nobody else can listen.
+     * a server, so whoever has the link can join and nobody else can listen.
      */
     val key: String,
-    /** The LiveKit token server ID that hands out entry passes. */
+    /** Who hands out entry passes: the address of a class server, or an ID at LiveKit Cloud. */
     val server: String,
     val teacher: String,
     val teacherSa: Shruti,
@@ -32,12 +32,19 @@ data class ClassLink(
     companion object {
         private val CODE = Regex("[a-z0-9-]{6,40}")
         private val KEY = Regex("[A-Za-z0-9]{22}")
-        private val SERVER = Regex("[A-Za-z0-9_-]{3,100}")
+        private val CLOUD_ID = Regex("[A-Za-z0-9_-]{3,100}")
+        private val ADDRESS = Regex("(?=.{4,100}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]")
         private const val EASY_TO_READ = "abcdefghjkmnpqrstuvwxyz23456789"
         private const val LETTERS_AND_DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
         private val random = SecureRandom()
 
-        fun isServerId(text: String): Boolean = SERVER.matches(text)
+        fun isCloudId(text: String): Boolean = CLOUD_ID.matches(text)
+
+        /** Whether [text] is the address of a class server, such as 140-238-1-2.sslip.io. */
+        fun isAddress(text: String): Boolean = ADDRESS.matches(text)
+
+        /** What someone typed or copied as an address, down to the part that counts. */
+        fun toAddress(text: String): String = text.trim().lowercase().substringAfter("://").substringBefore('/')
 
         /** Finds a class link anywhere in [text], such as a whole pasted WhatsApp message. */
         fun parse(text: String): ClassLink? = text.split(Regex("\\s+")).firstNotNullOfOrNull(::parseWord)
@@ -53,7 +60,7 @@ data class ClassLink(
             }.toMap()
             val code = parts["r"]?.takeIf(CODE::matches) ?: return null
             val key = parts["k"]?.takeIf(KEY::matches) ?: return null
-            val server = parts["s"]?.takeIf(SERVER::matches) ?: return null
+            val server = parts["s"]?.takeIf { isCloudId(it) || isAddress(it) } ?: return null
             val sa = parts["sa"]?.toIntOrNull()?.let(Shruti::fromCode) ?: return null
             val teacher = parts["t"].orEmpty().trim().take(40).ifEmpty { "Your teacher" }
             return ClassLink(code, key, server, teacher, sa)

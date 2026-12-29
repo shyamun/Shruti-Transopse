@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,7 +42,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -51,8 +51,11 @@ import androidx.compose.ui.unit.dp
 import app.shruticall.BuildConfig
 import app.shruticall.R
 import app.shruticall.audio.VoiceTest
-import app.shruticall.call.UnknownServerException
-import app.shruticall.call.entryPass
+import app.shruticall.call.RefusedException
+import app.shruticall.call.ask
+import app.shruticall.call.tell
+import app.shruticall.data.Account
+import app.shruticall.data.Accounts
 import app.shruticall.data.ClassLink
 import app.shruticall.data.ClassRecord
 import app.shruticall.data.Profile
@@ -65,7 +68,7 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 
 /** What is open on top of the home screen. */
-private enum class Open { YOU, VOICE_TEST, NEW_STUDENT, LINK }
+private enum class Open { YOU, ACCOUNT, TEACHERS, VOICE_TEST, NEW_STUDENT, LINK }
 
 @Composable
 fun HomeScreen(
@@ -73,25 +76,47 @@ fun HomeScreen(
     profile: Profile,
     classes: List<ClassRecord>,
     lastClass: ClassLink?,
+    /** The teacher's class server. Empty until they have connected one. */
+    server: String,
+    /** At the class server this phone uses. */
+    account: Account?,
     message: String?,
     onDismissMessage: () -> Unit,
     onEditProfile: () -> Unit,
+    onServer: (String) -> Unit,
+    /** Null if they are signed in, or if nobody has to be. */
+    onSignIn: (() -> Unit)?,
     onLinkPasted: (ClassLink) -> Unit,
     onJoin: (ClassLink, Role, Student?) -> Unit,
     onPastClasses: (studentId: String) -> Unit,
     withMicrophone: (action: () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
+    val accounts = remember { Accounts.of(context) }
     var open by rememberSaveable { mutableStateOf<Open?>(null) }
-    var server by remember { mutableStateOf(store.server) }
     var changingServer by rememberSaveable { mutableStateOf(false) }
     var students by remember { mutableStateOf(store.students) }
+    var checking by remember { mutableStateOf(false) }
+    var checks by remember { mutableIntStateOf(0) }
+    /** The server's owner hasn't said that this account can teach there. */
+    var notATeacher by remember(account) { mutableStateOf(false) }
     val teaching = profile.role == Role.TEACHER
     val settingUp = teaching && (server.isEmpty() || changingServer)
+
+    if (teaching && account != null) {
+        LaunchedEffect(account, students, checks) {
+            checking = true
+            notATeacher = !openClasses(accounts, account, students)
+            checking = false
+        }
+    }
 
     fun linkFor(student: Student) = ClassLink(student.code, student.key, server, profile.name, profile.sa)
 
     fun save(list: List<Student>) {
+        // The link of a student who has left, or who got a new one, shouldn't open anything.
+        val gone = students.map { it.code } - list.map { it.code }.toSet()
+        if (account != null) gone.forEach { code -> accounts.tell(account) { close(code) } }
         store.students = list
         students = list
     }
@@ -118,11 +143,11 @@ fun HomeScreen(
                 settingUp -> ServerSetup(
                     current = server,
                     onDone = {
-                        store.server = it
-                        server = it
                         changingServer = false
+                        onServer(it)
                     },
                 )
+                teaching && account != null && notATeacher -> NotATeacher(account, checking, onCheck = { checks++ }, onOther = { open = Open.ACCOUNT })
                 teaching -> Students(
                     students = students,
                     classes = classes,
@@ -142,7 +167,7 @@ fun HomeScreen(
             }
             Box(Modifier.size(if (teaching) 88.dp else 8.dp)) // Room for the button below.
         }
-        if (teaching && !settingUp) {
+        if (teaching && !settingUp && !notATeacher) {
             ExtendedFloatingActionButton(
                 text = { Text("New student") },
                 // Compose reads out only the icon of this kind of button, not its text.
@@ -156,11 +181,16 @@ fun HomeScreen(
     when (open) {
         Open.YOU -> You(
             profile = profile,
+            account = account,
+            server = server.takeIf { teaching && it.isNotEmpty() },
             onEdit = onEditProfile,
-            onServer = if (teaching && server.isNotEmpty()) ({ changingServer = true }) else null,
-            onVoiceTest = { open = Open.VOICE_TEST },
+            onSignIn = onSignIn,
+            onServer = { changingServer = true },
+            onOpen = { open = it },
             onClose = { if (open == Open.YOU) open = null },
         )
+        Open.ACCOUNT -> if (account != null) AccountSheet(account, teaching, onClose = { open = null })
+        Open.TEACHERS -> if (account != null) TeachersSheet(account, onClose = { open = null })
         Open.VOICE_TEST -> TryTheShift(withMicrophone, onClose = { open = null })
         Open.NEW_STUDENT -> NewStudent(
             onAdd = { name ->
@@ -185,7 +215,16 @@ fun HomeScreen(
 
 /** Your own details and settings, behind your picture. */
 @Composable
-private fun You(profile: Profile, onEdit: () -> Unit, onServer: (() -> Unit)?, onVoiceTest: () -> Unit, onClose: () -> Unit) {
+private fun You(
+    profile: Profile,
+    account: Account?,
+    server: String?,
+    onEdit: () -> Unit,
+    onSignIn: (() -> Unit)?,
+    onServer: () -> Unit,
+    onOpen: (Open) -> Unit,
+    onClose: () -> Unit,
+) {
     Sheet(onClose) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Avatar(profile.name, 56.dp)
@@ -199,18 +238,47 @@ private fun You(profile: Profile, onEdit: () -> Unit, onServer: (() -> Unit)?, o
                 onClose()
                 onEdit()
             }
-            Action(R.drawable.ic_graphic_eq, "Hear your voice shifted", onClick = onVoiceTest)
-            if (onServer != null) {
-                Action(R.drawable.ic_settings, "Class server") {
+            if (account != null) {
+                Action(R.drawable.ic_account_circle, "Google account", detail = account.email) { onOpen(Open.ACCOUNT) }
+            } else if (onSignIn != null) {
+                Action(R.drawable.ic_account_circle, "Sign in with Google") {
+                    onClose()
+                    onSignIn()
+                }
+            }
+            if (server != null) {
+                Action(R.drawable.ic_settings, "Class server", detail = server) {
                     onClose()
                     onServer()
                 }
             }
+            if (account?.owner == true) Action(R.drawable.ic_group, "Teachers on your server") { onOpen(Open.TEACHERS) }
+            Action(R.drawable.ic_graphic_eq, "Hear your voice shifted") { onOpen(Open.VOICE_TEST) }
         }
     }
 }
 
 // ---- teacher ----
+
+/** Opens the classes on the teacher's own server, so that students can join them. False if this account can't teach there. */
+private suspend fun openClasses(accounts: Accounts, account: Account, students: List<Student>): Boolean = try {
+    accounts.ask(account) { open(students.map { it.code }) }
+    true
+} catch (e: RefusedException) {
+    e.why != "not_a_teacher"
+} catch (e: IOException) {
+    true // Not now, then. Each class also opens when the teacher starts it.
+}
+
+@Composable
+private fun NotATeacher(account: Account, checking: Boolean, onCheck: () -> Unit, onOther: () -> Unit) {
+    Panel {
+        PanelTitle("You can't teach on this server yet")
+        Text("Ask the owner of ${account.server} to add ${account.email}. In their app, they tap their picture, then Teachers on your server.")
+        BigButton(if (checking) "Checking" else "Check again", enabled = !checking, onClick = onCheck)
+        OutlinedButton(onClick = onOther, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Use another account") }
+    }
+}
 
 @Composable
 private fun Students(
@@ -329,90 +397,10 @@ private fun NewStudent(onAdd: (String) -> Unit, onClose: () -> Unit) {
 
 /** Sends a class link through WhatsApp, or whatever the teacher picks. */
 fun shareClass(context: Context, link: ClassLink) {
-    val text = "Join my music class. This link is only for you, so please don't forward it. ${link.toUrl(BuildConfig.LINK_PAGE)}"
+    // The page that opens the app comes from the class server. LiveKit Cloud doesn't have one, so there it's on GitHub.
+    val page = if (ClassLink.isAddress(link.server)) "https://${link.server}/join" else BuildConfig.LINK_PAGE
+    val text = "Join my music class. This link is only for you, so please don't forward it. ${link.toUrl(page)}"
     shareText(context, text, "Send class link")
-}
-
-// ---- a teacher's first setup ----
-
-@Composable
-private fun ServerSetup(current: String, onDone: (serverId: String) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val browser = LocalUriHandler.current
-    val clipboard = LocalClipboardManager.current
-    var id by rememberSaveable { mutableStateOf(current) }
-    var checking by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
-
-    Text("Connect your class server", style = MaterialTheme.typography.headlineMedium)
-    Text(
-        if (current.isEmpty()) {
-            "LiveKit carries your classes. You set it up once, and it's free to start."
-        } else {
-            "If you change it, send your class links again. The old ones will stop working."
-        },
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Panel {
-        Step(1, "Make a free LiveKit project, and open its Settings.")
-        OutlinedButton(onClick = { browser.openUri("https://cloud.livekit.io") }, Modifier.padding(start = 44.dp)) {
-            Text("Open LiveKit")
-            Icon(painterResource(R.drawable.ic_open_in_new), contentDescription = null, modifier = Modifier.padding(start = 8.dp).size(18.dp))
-        }
-        Step(2, "Turn on Development token server.")
-        Step(3, "Copy the ID just below that switch, and paste it here.")
-        OutlinedTextField(
-            value = id,
-            onValueChange = {
-                id = it.trim()
-                problem = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Token server ID") },
-            trailingIcon = {
-                IconButton(onClick = { clipboard.getText()?.let { id = it.text.trim() } }) {
-                    Icon(painterResource(R.drawable.ic_paste), contentDescription = "Paste")
-                }
-            },
-            isError = problem != null,
-            supportingText = problem?.let { { Text(it) } },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-        )
-    }
-    BigButton(
-        if (checking) "Checking" else "Connect",
-        enabled = ClassLink.isServerId(id) && !checking,
-        onClick = {
-            checking = true
-            scope.launch {
-                problem = problemWith(id)
-                checking = false
-                if (problem == null) onDone(id)
-            }
-        },
-    )
-    if (current.isNotEmpty()) TextButton(onClick = { onDone(current) }) { Text("Cancel") }
-}
-
-@Composable
-private fun Step(number: Int, text: String) {
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Text("$number", style = MaterialTheme.typography.labelLarge) }
-        }
-        Text(text, Modifier.weight(1f))
-    }
-}
-
-/** Tries the ID out now, because a wrong one would otherwise show up only when a class starts. */
-private suspend fun problemWith(serverId: String): String? = try {
-    entryPass(serverId, room = "setup-check", identity = "setup-check")
-    null
-} catch (e: UnknownServerException) {
-    "LiveKit doesn't know this ID. Check that the switch is on, and copy the ID just below it, not the project ID or API key."
-} catch (e: IOException) {
-    "Couldn't reach LiveKit. Check your internet and try again."
 }
 
 // ---- student ----

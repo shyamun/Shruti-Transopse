@@ -2,8 +2,8 @@
 <resources>
     <string name="app_name">Shruti Call</string>
     <string name="channel_call">Class in progress</string>
-    <string name="widget_label">Shruti shift</string>
-    <string name="widget_description">Turn the shift to your shruti on or off</string>
-    <string name="widget_on">On</string>
-    <string name="widget_off">Off</string>
+    <string name="widget_label">Shruti Call</string>
+    <string name="widget_description">Switch between the transposed and the original voice</string>
+    <string name="widget_on">Transposed</string>
+    <string name="widget_off">Original</string>
 </resources>

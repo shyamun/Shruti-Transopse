@@ -1,6 +1,7 @@
 package app.shruticall.data
 
 import android.content.Context
+import app.shruticall.BuildConfig
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -40,9 +41,9 @@ class Store(context: Context) {
                 .apply()
         }
 
-    /** The teacher's LiveKit token server ID. Students get it from the class link. */
+    /** The teacher's class server: its address, or an ID at LiveKit Cloud. Students get it from the class link. */
     var server: String
-        get() = prefs.getString("server", "").orEmpty()
+        get() = prefs.getString("server", null) ?: BuildConfig.CLASS_SERVER
         set(value) = prefs.edit().putString("server", value).apply()
 
     var students: List<Student>
@@ -67,7 +68,8 @@ class Store(context: Context) {
         get() = prefs.getString("lastClass", null)?.let(ClassLink::parse)
         set(value) = prefs.edit().putString("lastClass", value?.toUrl("")).apply()
 
-    var shiftOn: Boolean
+    /** Whether the other person's voice is transposed. If not, it's the original. */
+    var transposed: Boolean
         get() = prefs.getBoolean("shiftOn", true)
         set(value) = prefs.edit().putBoolean("shiftOn", value).apply()
 
