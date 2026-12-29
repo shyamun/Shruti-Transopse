@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import app.shruticall.MainActivity
@@ -27,6 +28,13 @@ class CallService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var watching = false
 
+    /** Sound keeps the phone awake, but there is none while a lost call tries to come back. */
+    private val awake by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:call")
+            .apply { setReferenceCounted(false) }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -41,7 +49,10 @@ class CallService : Service() {
             scope.launch {
                 CallManager.state
                     .distinctUntilChangedBy { listOf(it.phase, it.transposed, it.shift, it.otherName) }
-                    .collect { state -> if (state.phase == CallManager.Phase.IDLE) stop() else show(state) }
+                    .collect { state ->
+                        if (state.phase == CallManager.Phase.RECONNECTING) awake.acquire(CallManager.COME_BACK_LIMIT_MS + 60_000) else awake.release()
+                        if (state.phase == CallManager.Phase.IDLE) stop() else show(state)
+                    }
             }
         }
         return START_NOT_STICKY
@@ -49,6 +60,7 @@ class CallService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        awake.release()
         super.onDestroy()
     }
 

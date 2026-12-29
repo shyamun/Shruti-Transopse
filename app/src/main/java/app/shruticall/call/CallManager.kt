@@ -43,29 +43,37 @@ import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoPreset169
 import io.livekit.android.room.track.VideoTrack
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import livekit.LivekitModels
+import livekit.org.webrtc.RTCStats
+import livekit.org.webrtc.RTCStatsReport
 import org.json.JSONObject
 import java.io.IOException
 import java.util.UUID
+import kotlin.coroutines.resume
 
 /**
  * The one call the phone can be in.
@@ -144,6 +152,22 @@ object CallManager {
     /** An empty room still uses up LiveKit minutes, so don't sit in one for long. */
     private const val ALONE_LIMIT_MS = 10 * 60_000L
 
+    /**
+     * How long the class server may take to answer before this starts a new call. It gets longer each time, because at
+     * first a very slow network looks no different.
+     */
+    private val PATIENCE_MS = listOf(3_000L, 6_000L, 12_000L)
+
+    /** How long the connection may take to open after that. Some networks let only the slowest way through. */
+    private const val OPEN_LIMIT_MS = 20_000L
+
+    /** How long to go on trying when a call has lost its connection. Restarting a router takes a few minutes. */
+    const val COME_BACK_LIMIT_MS = 5 * 60_000L
+    private const val COME_BACK_GAP_MS = 2_000L
+
+    /** What a class server says when asking again won't help. */
+    private val FINAL_ANSWERS = setOf(ClassServer.SIGNED_OUT, "not_opened", "full")
+
     /** How often to say hello to someone who hasn't answered, and when to decide they can't. */
     private const val HELLO_GAP_MS = 2_000L
     private const val HELLO_TRIES = 6
@@ -152,6 +176,9 @@ object CallManager {
     private const val RECORD_GAP_MS = 15_000L
 
     const val NOTE_LIMIT = 1000
+
+    /** The connection is gone, or one half of it never came up. Only a new call helps. */
+    private class BrokenException(message: String) : Exception(message)
 
     /** Someone else in the class. Being able to send a hello shows that their phone has the key. */
     private data class Person(val name: String, val role: Role, val sa: Shruti)
@@ -174,8 +201,8 @@ object CallManager {
     /** The teacher on a student's phone, the student on a teacher's. */
     private var other: Participant.Identity? = null
 
-    /** Done once this phone's microphone is published. Until then nothing else may be sent. See [connect]. */
-    private var sending = CompletableDeferred<Unit>()
+    /** Done once sound gets through both ways. Until then nothing else may be sent. See [startSending]. */
+    private var up = CompletableDeferred<Unit>()
     private var callJob: Job? = null
     private var helloJob: Job? = null
     private var aloneJob: Job? = null
@@ -198,12 +225,11 @@ object CallManager {
         val appContext = context.applicationContext
         val store = Store(appContext)
         val profile = store.profile ?: return
-        val earphones = Earphones.connected(appContext)
         app = appContext
         me = profile
         this.student = student
         classCode = link.code
-        sending = CompletableDeferred()
+        up = CompletableDeferred()
         current.value = State(
             phase = Phase.CONNECTING,
             role = role,
@@ -212,18 +238,16 @@ object CallManager {
             otherName = if (role == Role.STUDENT) link.teacher else student?.name,
             transposed = store.transposed,
             otherOctave = store.otherOctave,
-            earphones = earphones,
-            startedWithEarphones = earphones != Earphones.NONE,
+            earphones = Earphones.connected(appContext),
             link = link.takeIf { role == Role.TEACHER },
         )
         ContextCompat.startForegroundService(appContext, Intent(appContext, CallService::class.java))
         stopWatchingEarphones = Earphones.watch(appContext) { now -> current.update { it.copy(earphones = now) } }
         callJob = scope.launch {
             try {
-                connect(appContext, link, profile, earphones)
-            } catch (e: CancellationException) {
-                throw e
+                stayInClass(appContext, link, profile)
             } catch (e: Exception) {
+                ensureActive() // [end] was quicker.
                 Log.w(TAG, "Could not join", e)
                 end(whyNot(e, role))
             }
@@ -250,29 +274,113 @@ object CallManager {
         else -> "The class server answered, but the call didn't connect. Try again, or try another network. (${problem.message})"
     }
 
-    private suspend fun connect(context: Context, link: ClassLink, me: Profile, earphones: Earphones) = coroutineScope {
+    /**
+     * Makes a call, and a new one whenever that breaks down, until [end] cancels this. Throws if it can't get into the
+     * class, or not back into it.
+     */
+    private suspend fun stayInClass(context: Context, link: ClassLink, me: Profile) {
+        var tries = 0
+        var giveUpAt: Long? = null // Only once a call has worked.
+        while (true) {
+            try {
+                call(context, link, me, PATIENCE_MS.getOrElse(tries) { PATIENCE_MS.last() })
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive() // Otherwise [end] has stopped it.
+                val now = SystemClock.elapsedRealtime()
+                tries++
+                when {
+                    up.isCompleted -> { // It worked until now.
+                        tries = 0
+                        giveUpAt = now + COME_BACK_LIMIT_MS
+                        up = CompletableDeferred()
+                        helloJob?.cancel()
+                        keepRecord(null)
+                        current.update { it.copy(phase = Phase.RECONNECTING) }
+                    }
+                    giveUpAt == null -> if (e !is BrokenException || tries == PATIENCE_MS.size) throw e
+                    now > giveUpAt || (e is RefusedException && e.why in FINAL_ANSWERS) -> throw e
+                    else -> delay(COME_BACK_GAP_MS)
+                }
+                Log.w(TAG, "Trying a new call", e)
+            }
+        }
+    }
+
+    /** One call, from asking for a pass until it breaks down or [end] cancels it. */
+    private suspend fun call(context: Context, link: ClassLink, me: Profile, patience: Long): Unit = coroutineScope {
         // The server gets no name for the person in a class, and a different ID in every class.
         val identity = UUID.nameUUIDFromBytes("${me.id} ${link.code}".toByteArray()).toString()
         val pass = entryPass(context, link.server, link.code, identity)
+        val earphones = Earphones.connected(context)
+        current.update { it.copy(earphones = earphones, startedWithEarphones = earphones != Earphones.NONE) }
         val newRoom = createRoom(context, earphones, shifts = current.value.role == Role.STUDENT)
         // Without the 0, every scrap of sound from someone who has no key would be tried against 16 more keys.
         newRoom.e2eeOptions = E2EEOptions(BaseKeyProvider(ratchetWindowSize = 0).apply { setSharedKey(link.key) })
         room = newRoom
         applyShift()
-        launch { newRoom.events.collect { onEvent(it) } }
-        // With one connection for both ways, the other person's first picture can get here before the phone is
-        // set up to unlock it, and a decoder fed scrambled data stays blank. With two, LiveKit waits for the phone.
-        newRoom.connect(pass.url, pass.token, ConnectOptions(singlePeerConnection = false))
-        check(newRoom.e2eeManager?.enabled == true) { "The call is not encrypted" }
-        // LiveKit has to agree each new thing to send with its server. If a second request comes while the first
-        // is on its way out, it drops the first and waits for ever for the answer, and nobody hears this phone.
-        // So one at a time: a hello, which opens the connection, then the microphone, then everything else.
-        newRoom.publish(hello(me, isReply = false)).getOrThrow()
-        newRoom.localParticipant.startMicrophone()
-        sending.complete(Unit)
-        onPeopleChanged()
-        greet()
+        val events = launch { newRoom.events.collect { onEvent(it) } }
+        try {
+            // With one connection for both ways, the other person's first picture can get here before the phone is
+            // set up to unlock it, and a decoder fed scrambled data stays blank. With two, LiveKit waits for the phone.
+            newRoom.connect(pass.url, pass.token, ConnectOptions(singlePeerConnection = false))
+            check(newRoom.e2eeManager?.enabled == true) { "The call is not encrypted" }
+            newRoom.startSending(me, patience)
+            check(waitUntil(OPEN_LIMIT_MS) { newRoom.state == Room.State.CONNECTED }) { "nothing comes in" }
+            up.complete(Unit)
+            onPeopleChanged()
+            greet()
+            if (current.value.cameraOn) setCamera(true)
+            awaitCancellation()
+        } finally {
+            events.cancel()
+            withContext(NonCancellable) { hangUp(newRoom) }
+        }
     }
+
+    private suspend fun hangUp(old: Room) {
+        if (room === old) room = null
+        current.update { it.copy(localVideo = null, remoteVideo = null, otherSinging = false) }
+        old.disconnect()
+        delay(600) // Give the video views time to let go first.
+        old.release()
+    }
+
+    /**
+     * Opens the way out of this phone: a hello first, then the microphone.
+     *
+     * LiveKit has to agree each new thing to send with its server. If it is asked for a second one while the request for
+     * the first is on its way out, it drops that request and waits for ever for the answer, and nobody hears this phone.
+     * So everything goes one at a time here, and the next thing has to wait until WebRTC's statistics show that the
+     * server has agreed to the last one.
+     */
+    private suspend fun Room.startSending(me: Profile, patience: Long) {
+        // LiveKit opens the connection by itself. If it hasn't begun to, the hello makes it.
+        if (waitUntil(2_000) { sends { it.type == "transport" } }) {
+            // Once it has the answer, it knows which addresses to try.
+            if (!waitUntil(patience) { sends { it.type == "candidate-pair" } }) throw BrokenException("no answer about the connection")
+            val open = waitUntil(OPEN_LIMIT_MS) { sends { it.type == "data-channel" && it.members["state"] == "open" } }
+            check(open) { "nothing gets out" }
+        }
+        publish(hello(me, isReply = false)).getOrThrow()
+        localParticipant.startMicrophone()
+        // It can't tell how to send the sound before the server has answered that too.
+        if (!waitUntil(patience) { sends { it.type == "outbound-rtp" && "codecId" in it.members } }) {
+            throw BrokenException("no answer about the microphone")
+        }
+    }
+
+    /** Whether WebRTC's statistics about everything that goes out of this phone have an entry like this. */
+    private suspend fun Room.sends(entry: (RTCStats) -> Boolean): Boolean {
+        val report = withContext(Dispatchers.IO) { // Asking for them holds up the thread for a moment.
+            suspendCancellableCoroutine<RTCStatsReport> { answer -> getPublisherRTCStats { answer.resume(it) } }
+        }
+        return report.statsMap.values.any(entry)
+    }
+
+    private suspend fun waitUntil(limit: Long, done: suspend () -> Boolean): Boolean = withTimeoutOrNull(limit) {
+        while (!done()) delay(50)
+        true
+    } ?: false
 
     // LiveKit sets up the encryption while it publishes, which can be a moment after sending starts.
     // So publish silence first and no pictures at all, then let the real thing through.
@@ -341,12 +449,11 @@ object CallManager {
     fun isIn(link: ClassLink): Boolean = current.value.phase != Phase.IDLE && classCode == link.code
 
     private fun end(message: String?) {
-        val old = room
         room = null
         people.clear()
         other = null
         callJob?.cancel()
-        sending.cancel()
+        up.cancel()
         helloJob?.cancel()
         aloneJob?.cancel()
         aloneJob = null
@@ -363,13 +470,6 @@ object CallManager {
             Store(it).transposed = true // Listening to the original is for now, not for the next class.
             ShiftWidget.refresh(it)
         }
-        if (old != null) {
-            old.disconnect()
-            scope.launch {
-                delay(600) // Give the video views time to let go first.
-                old.release()
-            }
-        }
     }
 
     fun clearMessage() = current.update { it.copy(message = null) }
@@ -378,21 +478,25 @@ object CallManager {
 
     private fun onEvent(event: RoomEvent) {
         when (event) {
-            is RoomEvent.Connected, is RoomEvent.Reconnected,
-            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected,
-            -> {
+            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected -> {
                 onPeopleChanged()
                 greet()
             }
-            is RoomEvent.Reconnecting -> current.update { it.copy(phase = Phase.RECONNECTING) }
-            is RoomEvent.Disconnected -> if (event.reason != DisconnectReason.CLIENT_INITIATED) {
-                end(
-                    if (event.reason == DisconnectReason.DUPLICATE_IDENTITY) {
-                        "You joined this class again from another screen."
+            // LiveKit mends a short break by itself, and says nothing. This means that it couldn't, and is about to make
+            // a new call. That could let a moment of sound out before it is locked, and would leave out a microphone that
+            // is muted, so this app makes its own.
+            is RoomEvent.Reconnecting -> throw BrokenException("the connection was lost")
+            is RoomEvent.Disconnected -> when (event.reason) {
+                DisconnectReason.CLIENT_INITIATED -> Unit
+                DisconnectReason.DUPLICATE_IDENTITY -> end("You joined this class again from another screen.")
+                DisconnectReason.ROOM_DELETED, DisconnectReason.PARTICIPANT_REMOVED -> end(
+                    if (current.value.role == Role.TEACHER) {
+                        "This class was closed on your class server."
                     } else {
-                        "The call dropped. Join again to carry on."
+                        "This class was closed. Ask your teacher for a new link."
                     },
                 )
+                else -> throw BrokenException("the class server ended the call: ${event.reason}")
             }
             is RoomEvent.TrackSubscribed, is RoomEvent.TrackUnsubscribed,
             is RoomEvent.TrackMuted, is RoomEvent.TrackUnmuted,
@@ -414,6 +518,7 @@ object CallManager {
      * keep saying hello until everyone here has answered.
      */
     private fun greet() {
+        if (!up.isCompleted) return
         helloJob?.cancel()
         helloJob = scope.launch {
             repeat(HELLO_TRIES) {
@@ -463,13 +568,17 @@ object CallManager {
         current.update {
             it.copy(
                 phase = when {
+                    !up.isCompleted -> it.phase // LiveKit has let this phone in, but nobody can hear it yet.
                     person != null -> Phase.IN_CLASS
-                    live.state == Room.State.CONNECTED -> Phase.WAITING
-                    else -> it.phase // LiveKit has let this phone in, but no sound can get through yet.
+                    else -> Phase.WAITING
                 },
                 otherName = person?.name ?: it.otherName,
                 otherSa = person?.sa ?: if (role == Role.STUDENT) it.otherSa else null,
-                startedAt = if (person == null) 0 else if (it.startedAt == 0L) SystemClock.elapsedRealtime() else it.startedAt,
+                startedAt = when {
+                    person == null -> 0
+                    it.startedAt == 0L && up.isCompleted -> SystemClock.elapsedRealtime()
+                    else -> it.startedAt
+                },
                 teacherHearsOriginal = person != null && it.teacherHearsOriginal,
                 studentGap = if (person == null) null else it.studentGap,
                 otherSinging = person != null && it.otherSinging,
@@ -487,7 +596,7 @@ object CallManager {
                 end("Left the class because nobody else was there for 10 minutes.")
             }
         }
-        keepRecord(person)
+        keepRecord(person.takeIf { up.isCompleted })
         refreshOther()
         applyShift()
     }
@@ -570,11 +679,10 @@ object CallManager {
     }
 
     private fun send(message: JSONObject) {
-        val live = room ?: return
-        val ready = sending
+        val ready = up
         scope.launch {
             ready.await()
-            live.publish(message).onFailure { Log.w(TAG, "Message not sent", it) }
+            room?.publish(message)?.onFailure { Log.w(TAG, "Message not sent", it) }
         }
     }
 
@@ -638,11 +746,12 @@ object CallManager {
     fun toggleCamera() = setCamera(!current.value.cameraOn)
 
     private fun setCamera(on: Boolean) {
-        val live = room ?: return
-        val ready = sending
+        if (current.value.phase == Phase.IDLE) return
+        val ready = up
         current.update { it.copy(cameraOn = on, localVideo = null) }
         scope.launch {
             ready.await()
+            val live = room ?: return@launch
             // One change at a time, so that switching off is never overtaken by a slow switch on.
             val worked = cameraChange.withLock {
                 runCatching {

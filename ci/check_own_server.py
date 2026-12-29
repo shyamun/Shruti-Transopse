@@ -20,8 +20,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 import check_app
 from check_app import (
-    APP, C3, CLOCK, G3, HOST, TEACHER_APP, WARNING, Caller, Microphone, adb, check, find, go_through, open_app, open_link,
-    past_classes, photo, run, saved_students, shell, speaker, tap, type_into,
+    APP, C3, CLOCK, G3, HOST, TEACHER_APP, WARNING, Caller, Microphone, adb, check, find, go_through, hear_speaker, near,
+    open_app, open_link, past_classes, photo, pitch, run, saved_students, shell, speaker, tap, type_into,
 )
 
 SERVER = HOST.replace(".", "-") + ".sslip.io"
@@ -257,6 +257,31 @@ async def the_next_class():
     await run(photo, "6-teacher-class")
 
 
+async def the_server_restarts():
+    """In the middle of a class, the way it does after an update. Nobody touches their phone."""
+    await stop_both()
+    await open_app(TEACHER_APP)
+    await run(tap, "Start")
+    await arrives("Waiting for your student")
+    await run(tap_in_whatsapp, link)
+    await arrives(r"\d\d:\d\d")
+    await run(subprocess.run, ["docker", "restart", "livekit", "passes", "caddy"])
+    begun, got = time.time(), None
+    # Android gives the microphone to either of the two, so the other one plays the note a fifth up or down.
+    while time.time() - begun < 90 and not (near(got, G3) or near(got, C3 * 2 ** (-7 / 12))):
+        with Microphone(C3):
+            await asyncio.sleep(1)
+            got = pitch(await run(hear_speaker, 3))
+    took = round(time.time() - begun)
+    check("after a restart of the server, they hear each other again", took < 90, f"after {took} s, heard {got and round(got, 1)}")
+    check("the student is back in class", await run(find, r"\d\d:\d\d", 5))
+    await run(photo, "6-after-a-restart")
+    await run(tap, "Leave")
+    await open_app(TEACHER_APP)
+    check("and the teacher was too", await run(find, "Waiting for your student", 20))
+    await run(tap, "Leave")
+
+
 async def no_surprises():
     """Nobody should end up in a class, with their microphone on, because they opened something else."""
     await stop_both()
@@ -406,8 +431,8 @@ async def main():
     trust_the_server()
     skip_chromes_welcome()
     await go_through([(part, ()) for part in (
-        a_teacher_starts, a_student_gets_the_link, the_first_class, the_next_class, no_surprises, what_the_server_keeps,
-        an_old_link, another_teacher, signing_out,
+        a_teacher_starts, a_student_gets_the_link, the_first_class, the_next_class, the_server_restarts, no_surprises,
+        what_the_server_keeps, an_old_link, another_teacher, signing_out,
     )])
 
 
