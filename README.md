@@ -51,6 +51,8 @@ screen, then "Hear your voice shifted".
 
 ## How it works
 
+The [engineering guide](docs/shruti-call-engineering-guide.pdf) explains all of it from the ground up. In short:
+
 All the shifting happens on the student's phone, in both directions. Everything on the network is in
 the teacher's Sa, so the teacher's phone has nothing to do.
 
